@@ -7,6 +7,7 @@ Every number in the text is computed here from breast_msk_2018/ and cross-checke
 import os, re, sys, platform, warnings
 import numpy as np
 import pandas as pd
+import orthogonal  # orthogonal TCGA/DepMap validation (results/orthogonal_*.csv)
 import scipy, statsmodels, matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -735,6 +736,7 @@ P("The biological hypothesis survives in narrower form. Daraxonrasib might work 
   "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21], any test in HR+ disease should "
   "combine RAS(ON) inhibition with endocrine therapy. The appropriate next step is preclinical: NF1-deficient ER+ models, "
   "stratified by biallelic versus heterozygous loss."),
+P(orthogonal.paragraph_text()),
 P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and zygosity is inferred from a "
   "purity-free descriptor. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
   "was found and handled, but differently annotated records of one event would escape collapse. The burden covariate is a count on panels of different size, partly absorbed by the panel fixed "
@@ -745,7 +747,8 @@ story += [P("Data and code availability", "h1"),
 P("All input data are public (cBioPortal, breast_msk_2018). The analysis notebook (<i>NF1 Indirect RAS Activation and "
   "Daraxonrasib.ipynb</i>), its independent reviews, the official panel gene lists (<i>misc_data/</i>), and the script "
   "that regenerates every number, figure and equation in this "
-  "manuscript (<i>preprint/build_compbio.py</i>) are at https://github.com/mentatpsi/RandomizedCancerGenomics.", "left"),
+  "manuscript (<i>preprint/build_compbio.py</i>) are at https://github.com/mentatpsi/RandomizedCancerGenomics. "
+  + orthogonal.availability_text(), "left"),
 P("Use of AI tools", "h1"),
 P("Analysis code, figures and manuscript text were drafted with Claude (Anthropic), an AI assistant, under the author's "
   "direction. A separate AI review agent independently re-derived the results, tested robustness and checked sources. The author "

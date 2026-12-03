@@ -1,0 +1,9 @@
+# requirements.txt for audit_orthogonal_tcga_depmap.ipynb
+matplotlib>=3.9.0  # boxplot(tick_labels=...) requires 3.9+
+numpy>=1.26.0
+pandas>=2.1.0
+pyarrow>=14.0.0
+requests>=2.31.0
+scipy>=1.11.0  # scipy.stats.false_discovery_control requires 1.11+
+nbconvert>=7.0.0  # headless re-execution
+ipykernel>=6.0.0

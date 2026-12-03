@@ -7,6 +7,7 @@ Figures are regenerated from breast_msk_2018/ using the same definitions as
 import os, re
 import numpy as np
 import pandas as pd
+import orthogonal  # orthogonal TCGA/DepMap validation (results/orthogonal_*.csv)
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -328,6 +329,7 @@ P("Two further considerations shape how the hypothesis could be tested. Because 
   "NF1-deficient ER+ breast cancer models, ideally comparing biallelic with heterozygous loss."),
 P("We found no published proposal to evaluate RAS(ON) inhibitors in NF1-deficient breast cancer, although the approach has "
   "been proposed for other NF1-associated tumours [9]."),
+P(orthogonal.paragraph_text()),
 P("<b>Limitations.</b> (1) Single cohort with targeted panel sequencing, which cannot detect non-genetic NF1 inactivation. "
   "(2) Zygosity is uncertain for most NF1 truncations. (3) Most NF1 structural variants are annotated as of undetermined "
   "functional significance, and 3 of 8 structural-variant-only cases occurred in ERBB2-amplified tumours. (4) No treatment "
@@ -343,7 +345,7 @@ P("<b>Conclusion.</b> NF1 loss-of-function defines a small, RAS-mutation-negativ
 story += [P("Data and code availability", "h1"),
 P("All data are public (cBioPortal, breast_msk_2018). The full analysis, including code, outputs and the independent review, "
   "is available at https://github.com/mentatpsi/RandomizedCancerGenomics (notebook: "
-  "<i>NF1 Indirect RAS Activation and Daraxonrasib.ipynb</i>; this manuscript's figures: <i>preprint/build_preprint.py</i>)."),
+  "<i>NF1 Indirect RAS Activation and Daraxonrasib.ipynb</i>; this manuscript's figures: <i>preprint/build_preprint.py</i>). " + orthogonal.availability_text()),
 P("Use of AI tools", "h1"),
 P("The analysis code, figures and manuscript text were drafted with Claude (Anthropic), an AI assistant, under the author's "
   "direction. A separate AI review agent independently re-derived every reported number from the raw data, tested "
