@@ -1,0 +1,800 @@
+"""Computational-biology manuscript: methods, mathematics and reproducibility.
+
+Run from the repo root:  python3 preprint/build_compbio.py
+Every number in the text is computed here from breast_msk_2018/ and cross-checked against
+'NF1 Indirect RAS Activation and Daraxonrasib.ipynb' with assertions.
+"""
+import os, re, sys, platform, warnings
+import numpy as np
+import pandas as pd
+import scipy, statsmodels, matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from scipy.stats import fisher_exact
+from scipy.stats.contingency import odds_ratio
+import statsmodels.formula.api as smf
+from statsmodels.duration.hazard_regression import PHReg
+from statsmodels.stats.contingency_tables import StratifiedTable
+
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.units import inch
+from reportlab.lib import colors
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.enums import TA_JUSTIFY, TA_CENTER, TA_LEFT
+from reportlab.lib.utils import ImageReader
+from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph, Spacer, Image, Table,
+                                TableStyle, KeepTogether)
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.lib.fonts import addMapping
+
+warnings.filterwarnings("ignore")
+HERE = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(HERE, "..", "breast_msk_2018")
+FIG = os.path.join(HERE, "figures_compbio"); os.makedirs(FIG, exist_ok=True)
+OUT = os.path.join(HERE, "NF1_RAS_Computational_Methods_Preprint.pdf")
+SEED = 677
+rng = np.random.default_rng(SEED)
+
+# =============================================================================================
+# 1. Data
+# =============================================================================================
+mut  = pd.read_csv(f"{DATA}/data_mutations.txt", sep="\t", comment="#", low_memory=False)
+fus  = pd.read_csv(f"{DATA}/data_fusions.txt", sep="\t")
+cna  = pd.read_csv(f"{DATA}/data_cna.txt", sep="\t", index_col=0)
+samp = pd.read_csv(f"{DATA}/data_clinical_sample.txt", sep="\t", skiprows=4)
+pat  = pd.read_csv(f"{DATA}/data_clinical_patient.txt", sep="\t", skiprows=4).set_index("PATIENT_ID")
+panel = pd.read_csv(f"{DATA}/data_gene_panel_matrix.txt", sep="\t").set_index("SAMPLE_ID")["mutations"]
+samp["panel"] = samp.SAMPLE_ID.map(panel)
+s2p = samp.set_index("SAMPLE_ID")["PATIENT_ID"]
+to_pat = lambda s: set(s2p.reindex(list(s)).dropna())
+N_S, N_P = len(samp), samp.PATIENT_ID.nunique()
+panel_n = samp.panel.value_counts()
+TRUNC = {"Nonsense_Mutation", "Frame_Shift_Del", "Frame_Shift_Ins", "Splice_Site"}
+def cna_samples(g, v):
+    r = cna.loc[g]; return set(r[r.isin(v)].index)
+
+# ---- 1a. Structural-variant event model
+# Event key = sample | breakpoint annotation (fusion label only when the annotation is missing).
+# The fusion label is NOT part of the key, because gene-symbol aliases (e.g. SPOP-PHB vs SPOP-PHB1)
+# would otherwise split one rearrangement into two events.
+fus["event_key"] = fus.Tumor_Sample_Barcode + "|" + fus.Comments.fillna(fus.Fusion).astype(str)
+ev = fus.groupby("event_key").Hugo_Symbol.apply(lambda g: sorted(set(g)))
+n_records, n_events = len(fus), len(ev)
+n_multi = int((ev.map(len) >= 2).sum())
+n_naive_key = fus.assign(k=fus.Tumor_Sample_Barcode + "|" + fus.Fusion + "|" + fus.Comments.astype(str)).k.nunique()
+pairs_all, pairs_in_record, pairs_only_single = set(), set(), set()
+for s_, d in fus.groupby("Tumor_Sample_Barcode"):
+    u = sorted(set(d.Hugo_Symbol)); evs = [set(x) for _, x in d.groupby("event_key").Hugo_Symbol]
+    for i in range(len(u)):
+        for j in range(i + 1, len(u)):
+            g_, h_ = u[i], u[j]; pairs_all.add((s_, g_, h_))
+            if any(g_ in e and h_ in e for e in evs):
+                pairs_in_record.add((s_, g_, h_))
+            if not any(g_ in e1 and h_ in e2 for a, e1 in enumerate(evs) for b, e2 in enumerate(evs) if a != b):
+                pairs_only_single.add((s_, g_, h_))
+frac_single = len(pairs_only_single) / len(pairs_all)
+assert (n_records, n_events, n_multi, len(pairs_all), len(pairs_in_record), len(pairs_only_single)) == (543, 332, 211, 420, 211, 197)
+assert n_naive_key == 333  # the alias split (SPOP-PHB / SPOP-PHB1) adds one spurious event under a label-based key
+
+# The eight Tier-1 pairs exactly as listed in 'Final Project Continued Work with Claude.ipynb', cell 138
+tier1 = [("PTEN", "RB1"), ("BRCA2", "RB1"), ("STK11", "RB1"), ("EP300", "RB1"),
+         ("NF1", "PPM1D"), ("RAD51C", "PPM1D"), ("BRIP1", "IGF1R"), ("BCAS3", "BRIP1")]
+def support_samples(a, b):
+    return sorted(set(fus[fus.Hugo_Symbol == a].Tumor_Sample_Barcode) & set(fus[fus.Hugo_Symbol == b].Tumor_Sample_Barcode))
+def single_record(a, b):
+    d = fus[fus.Hugo_Symbol.isin([a, b])]
+    both = set(d[d.Hugo_Symbol == a].Tumor_Sample_Barcode) & set(d[d.Hugo_Symbol == b].Tumor_Sample_Barcode)
+    same = sum(bool(set(d[(d.Tumor_Sample_Barcode == s) & (d.Hugo_Symbol == a)].event_key) &
+                    set(d[(d.Tumor_Sample_Barcode == s) & (d.Hugo_Symbol == b)].event_key)) for s in both)
+    return len(both), same
+tier1_res = [(a, b) + single_record(a, b) for a, b in tier1]
+tier1_artifact = [f"{a}–{b}" for a, b, n, s in tier1_res if n > 0 and s == n]
+assert sorted(tier1_artifact) == sorted(["NF1–PPM1D", "RAD51C–PPM1D", "BCAS3–BRIP1"]), tier1_artifact
+tier1_other = [(a, b) for a, b, n, s_ in tier1_res if not (n > 0 and s_ == n)]
+other_samples = sorted({x for a, b in tier1_other for x in support_samples(a, b)})
+n_other_from_top2 = max(sum(set(support_samples(a, b)) <= set(combo) for a, b in tier1_other)
+                        for combo in [(x, y) for x in other_samples for y in other_samples if x < y])
+tier2_art = [f"{a}–{b}" for a, b in [("NF1", "TIMP2"), ("ZFP64", "RAD51C")]
+             if single_record(a, b)[0] > 0 and single_record(a, b)[0] == single_record(a, b)[1]]
+assert len(tier1_other) == 5 and n_other_from_top2 == 4 and len(tier2_art) == 2
+
+orig = np.array([[670, 1], [2, 1]])
+a_, b_, c_, d_ = orig.ravel()
+phi = (a_ * d_ - b_ * c_) / np.sqrt((a_ + b_) * (c_ + d_) * (a_ + c_) * (b_ + d_))
+p_orig = fisher_exact(orig)[1]
+assert round(phi, 3) == 0.406 and round(p_orig, 4) == 0.0089
+
+# ---- 1b. Panel coverage
+cov = samp.assign(v=samp.SAMPLE_ID.map(cna.loc["PPM1D"])).groupby("panel").v.apply(lambda x: (x != 0).mean())
+assert cov["IMPACT341"] == 0
+MISC = os.path.join(HERE, "..", "misc_data")
+def panel_genes(name):
+    txt = open(f"{MISC}/data_gene_panel_{name.lower()}.txt").read()
+    return set(txt.split("gene_list:")[1].split())
+PANEL = {p_: panel_genes(p_) for p_ in ["IMPACT341", "IMPACT410", "IMPACT468"]}
+assert "PPM1D" not in PANEL["IMPACT341"] and "PPM1D" in PANEL["IMPACT410"] and "PPM1D" in PANEL["IMPACT468"]
+# Empirical screen: gene identically zero in CNA on IMPACT341 but non-zero on another panel
+c341 = cna[[x for x in samp.loc[samp.panel == "IMPACT341", "SAMPLE_ID"] if x in cna.columns]]
+coth = cna[[x for x in samp.loc[samp.panel != "IMPACT341", "SAMPLE_ID"] if x in cna.columns]]
+flag = set(cna.index[(c341.fillna(0) == 0).all(axis=1) & (coth.fillna(0) != 0).any(axis=1)])
+screen_n, screen_fp = len(flag), len(flag & PANEL["IMPACT341"])
+print("empirical screen flagged", screen_n, "false positives", screen_fp)
+
+# ---- 1c. NF1 LoF calls
+T = to_pat(mut[(mut.Hugo_Symbol == "NF1") & mut.Variant_Classification.isin(TRUNC)].Tumor_Sample_Barcode)
+D = to_pat(cna_samples("NF1", [-2]))
+V = to_pat(fus.loc[fus.Hugo_Symbol == "NF1", "Tumor_Sample_Barcode"])
+L = T | D | V; L_strict = T | D
+assert (len(L), len(L_strict), len(T), len(D), len(V - T - D)) == (59, 51, 48, 3, 8)
+tr = mut[(mut.Hugo_Symbol == "NF1") & mut.Variant_Classification.isin(TRUNC)].copy()
+mut["VAF"] = mut.t_alt_count / (mut.t_alt_count + mut.t_ref_count)
+tr["VAF"] = tr.t_alt_count / (tr.t_alt_count + tr.t_ref_count)
+tr["rho"] = tr.VAF / tr.Tumor_Sample_Barcode.map(mut.groupby("Tumor_Sample_Barcode").VAF.max())
+n_trunc = len(tr); vaf_med = tr.VAF.median(); frac_sub = (tr.rho < 0.5).mean()
+two_hit = tr.groupby("Tumor_Sample_Barcode").size().ge(2)
+n_two = s2p.reindex(two_hit[two_hit].index).nunique()
+assert (n_trunc, round(vaf_med, 2), n_two) == (57, 0.27, 5)
+assert (tr.Tumor_Sample_Barcode.map(cna.loc["NF1"]) == 0).all()  # no NF1 copy-number call at any truncation
+n_rho1 = int((tr.rho >= 0.999).sum())
+
+# ---- 1d. Comparator tiers
+HOT = {12, 13, 61, 117, 146}
+codon = lambda h: int(re.match(r"p\.[A-Z](\d+)", str(h)).group(1)) if re.match(r"p\.[A-Z](\d+)", str(h)) else -1
+ras = mut[mut.Hugo_Symbol.isin(["KRAS", "NRAS", "HRAS"]) & (mut.Variant_Classification == "Missense_Mutation")]
+A1 = to_pat(ras[ras.HGVSp_Short.map(codon).isin(HOT)].Tumor_Sample_Barcode)
+MH = {"BRAF": {600, 601, 597, 469, 464, 466}, "MAP2K1": {56, 57, 67, 203}, "PTPN11": {61, 69, 72, 76, 60}}
+mk = mut[mut.Hugo_Symbol.isin(MH) & mut.Variant_Classification.isin({"Missense_Mutation", "In_Frame_Del"})]
+A2 = A1 | to_pat(mk[[codon(h) in MH[g] for g, h in zip(mk.Hugo_Symbol, mk.HGVSp_Short)]].Tumor_Sample_Barcode)
+A3 = A2 | set().union(*(to_pat(cna_samples(g, [2])) for g in ["KRAS", "NRAS", "BRAF", "RAF1", "MAP2K1"]))
+tiers = [("A1: RAS hotspots", A1), ("A2: A1 + BRAF/MAP2K1/PTPN11 hotspots", A2), ("A3: A2 + pathway amplification", A3)]
+tier_rows = [(n, len(L - A), len(A - L), len(L & A), len(L - A) / len(A - L)) for n, A in tiers]
+assert [r[1:4] for r in tier_rows] == [(59, 15, 0), (55, 21, 4), (53, 47, 6)]
+erbb2_L = len(L & to_pat(cna_samples("ERBB2", [2])))
+
+# ---- 1e. Patient table and covariates
+pp = pd.DataFrame(index=sorted(samp.PATIENT_ID.unique()))
+g = samp.groupby("PATIENT_ID")
+pp["hr"] = pat.reindex(pp.index)["OVERALL_HR_STATUS_PATIENT"]
+pp["met"] = g.SAMPLE_TYPE.apply(lambda s: (s == "Metastasis").any()).astype(int)
+pp["panel"] = g.panel.first()
+pp["lobular"] = g.CANCER_TYPE_DETAILED.first().str.contains("Lobular", na=False).astype(int)
+pp["nf1"] = pp.index.isin(L).astype(int)
+pp["tp53"] = pp.index.isin(to_pat(mut[mut.Hugo_Symbol == "TP53"].Tumor_Sample_Barcode)).astype(int)
+pp["esr1"] = pp.index.isin(to_pat(mut[(mut.Hugo_Symbol == "ESR1") & (mut.Variant_Classification == "Missense_Mutation")].Tumor_Sample_Barcode)).astype(int)
+pp["hrpos"] = (pp.hr == "Positive").astype(int)
+ns = mut[~mut.Hugo_Symbol.isin(["NF1", "TP53"]) & ~mut.Variant_Classification.isin(
+    ["Silent", "Intron", "3'UTR", "5'UTR", "3'Flank", "5'Flank", "IGR", "RNA"])]
+pp["logburden"] = np.log1p(ns.assign(P=ns.Tumor_Sample_Barcode.map(s2p)).groupby("P").size().reindex(pp.index).fillna(0))
+met_panel = samp.groupby("panel").SAMPLE_TYPE.apply(lambda s: (s == "Metastasis").mean())
+
+def lo(formula, data, term):
+    f = smf.logit(formula, data).fit(disp=0); ci = np.exp(f.conf_int().loc[term])
+    return np.exp(f.params[term]), ci.iloc[0], ci.iloc[1], f.pvalues[term]
+hr_ = pp[pp.hrpos == 1]
+models = [
+    ("Metastatic, crude", lo("nf1 ~ met", pp, "met")),
+    ("Metastatic | panel", lo("nf1 ~ met + C(panel)", pp, "met")),
+    ("Metastatic | panel, burden", lo("nf1 ~ met + C(panel) + logburden", pp, "met")),
+    ("Metastatic | panel, burden, HR, lobular", lo("nf1 ~ met + C(panel) + logburden + hrpos + lobular", pp, "met")),
+    ("TP53 in HR+, crude", lo("nf1 ~ tp53", hr_, "tp53")),
+    ("TP53 in HR+ | met, panel, burden, lobular", lo("nf1 ~ tp53 + met + C(panel) + logburden + lobular", hr_, "tp53")),
+]
+assert round(models[0][1][0], 2) == 1.87 and round(models[5][1][0], 2) == 2.45, models
+
+hrm = pp[(pp.hrpos == 1) & (pp.met == 1)]
+t_esr = pd.crosstab(hrm.esr1, hrm.nf1).reindex(index=[0, 1], columns=[0, 1], fill_value=0)
+p_esr = fisher_exact(t_esr.values)[1]
+n_hrm, n_esr, n_nf1m = len(hrm), int(hrm.esr1.sum()), int(hrm.nf1.sum())
+E_esr = n_esr * n_nf1m / n_hrm
+st_tp = StratifiedTable([pd.crosstab(s.esr1, s.nf1).reindex(index=[0, 1], columns=[0, 1], fill_value=0).values
+                         for _, s in hrm.groupby("tp53")])
+p_esr_tp53 = st_tp.test_null_odds().pvalue
+assert (int(t_esr.loc[1, 1]), n_nf1m, n_esr) == (0, 30, 128)
+
+# ---- 1f. PPM1D with panel masking + power
+cov_pats = set(samp.loc[samp.panel.isin(["IMPACT410", "IMPACT468"]), "PATIENT_ID"])
+sub = pp.loc[pp.index.isin(cov_pats)].copy()
+sub["ppm"] = sub.index.isin(to_pat(cna_samples("PPM1D", [2])) |
+                            to_pat(mut[(mut.Hugo_Symbol == "PPM1D") & mut.Variant_Classification.isin(TRUNC)].Tumor_Sample_Barcode)).astype(int)
+t_ppm = pd.crosstab(sub.ppm, sub.nf1).reindex(index=[0, 1], columns=[0, 1], fill_value=0).values
+or_ppm = odds_ratio(t_ppm); ci_ppm = or_ppm.confidence_interval(0.95)
+p_ppm = fisher_exact(t_ppm)[1]
+st_ppm = StratifiedTable([pd.crosstab(s.ppm, s.nf1).reindex(index=[0, 1], columns=[0, 1], fill_value=0).values
+                          for h, s in sub.groupby("hr") if h in ("Positive", "Negative")])
+N_sub, nB, nA = len(sub), int(sub.ppm.sum()), int(sub.nf1.sum())
+assert (N_sub, int(t_ppm[1, 1])) == (1384, 2)
+
+def power(theta, reps=2000):
+    pB, p0 = nB / N_sub, nA / N_sub
+    b0 = np.log(p0 / (1 - p0)); hits = 0
+    for _ in range(reps):
+        B = rng.random(N_sub) < pB
+        pr = 1 / (1 + np.exp(-(b0 + np.log(theta) * B)))
+        A = rng.random(N_sub) < pr
+        tab = np.array([[np.sum(~A & ~B), np.sum(A & ~B)], [np.sum(~A & B), np.sum(A & B)]])
+        hits += fisher_exact(tab)[1] < 0.05
+    return hits / reps
+from scipy.stats import nchypergeom_fisher
+def power_exact(theta):
+    """Exact conditional power at the observed margins (n11 ~ Fisher noncentral hypergeometric)."""
+    lo_, hi_ = max(0, nA + nB - N_sub), min(nA, nB)
+    region = [k for k in range(lo_, hi_ + 1)
+              if fisher_exact([[N_sub - nA - nB + k, nA - k], [nB - k, k]])[1] < 0.05]
+    dist = nchypergeom_fisher(N_sub, nB, nA, theta)
+    return sum(dist.pmf(k) for k in region), region
+thetas = [1, 1.5, 2, 3, 4, 5, 6]
+pw = [power(t) for t in thetas]
+pw_exact = [power_exact(t)[0] for t in thetas]
+reject_region = power_exact(1)[1]
+print("power sim", [round(x, 3) for x in pw], "exact", [round(x, 3) for x in pw_exact], "region", reject_region)
+
+# ---- 1g. Survival with delayed entry
+entry = samp.groupby("PATIENT_ID").apply(lambda s: (s.NGS_SAMPLE_COLLECTION_TIME - s.INVASIVE_CARCINOMA_DX_TIME).min(),
+                                         include_groups=False)
+sv = pp.join(pat[["OS_MONTHS", "OS_STATUS"]]).join(entry.rename("entry")).dropna(subset=["OS_MONTHS", "OS_STATUS", "entry"])
+sv = sv[sv.hr.isin(["Positive", "Negative"])]
+sv["event"] = sv.OS_STATUS.str.startswith("1").astype(int)
+n_clip = int((sv.entry < 0).sum()); sv["entry"] = sv.entry.clip(lower=0)
+n_excl = int((sv.entry >= sv.OS_MONTHS).sum()); sv = sv[sv.entry < sv.OS_MONTHS]
+X = sv[["nf1", "hrpos", "met", "tp53"]].astype(float).values
+cx = PHReg(sv.OS_MONTHS.values, X, status=sv.event.values, entry=sv.entry.values).fit()
+cx_u = PHReg(sv.OS_MONTHS.values, X[:, :1], status=sv.event.values, entry=sv.entry.values).fit()
+HR_adj, HR_ci = np.exp(cx.params[0]), np.exp(cx.conf_int()[0])
+HR_u, HR_uci = np.exp(cx_u.params[0]), np.exp(cx_u.conf_int()[0])
+cx_naive = PHReg(sv.OS_MONTHS.values, X, status=sv.event.values).fit()
+HR_naive = np.exp(cx_naive.params[0])
+n_tie = int(sv.entry.isin(set(sv.loc[sv.event == 1, 'OS_MONTHS'])).sum())
+HR_u_naive = np.exp(PHReg(sv.OS_MONTHS.values, X[:, :1], status=sv.event.values).fit().params[0])
+assert len(sv) == 1747 and round(HR_adj, 2) == 1.05
+
+# =============================================================================================
+# 2. Figures and equation images
+# =============================================================================================
+C1, C1L, C2, INK, INK2 = "#2a78d6", "#a9c8f0", "#eb6834", "#0b0b0b", "#52514e"
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "axes.spines.top": False, "axes.spines.right": False,
+                     "axes.edgecolor": INK2, "xtick.color": INK2, "ytick.color": INK2, "axes.grid": True,
+                     "grid.color": "#e6e4de", "grid.linewidth": 0.6, "axes.axisbelow": True, "savefig.dpi": 300,
+                     "mathtext.fontset": "cm"})
+
+EQ = {}
+def eq(name, tex, size=13):
+    f = plt.figure(figsize=(0.01, 0.01)); f.text(0, 0, tex, fontsize=size)
+    path = f"{FIG}/eq_{name}.png"; f.savefig(path, dpi=300, bbox_inches="tight", pad_inches=0.04); plt.close(f)
+    EQ[name] = path
+
+eq("collapse", r"$Y_{pg}=\max_{s\,\in\,\pi^{-1}(p)} X_{sg},\qquad \pi:\mathcal{S}\rightarrow\mathcal{P}$")
+eq("pairs", r"$n^{\mathrm{naive}}_{gh}=\sum_{s}X_{sg}X_{sh},\qquad n^{\mathrm{event}}_{gh}=\sum_{s}\mathbf{1}\left[\exists\,e\neq e^{\prime}\in\mathcal{E}_s:\ g\in G_e,\ h\in G_{e^{\prime}}\right]$")
+eq("lof", r"$L_p=\mathbf{1}\left[\exists\,s\in\pi^{-1}(p):\ T_s\vee D_s\vee V_s\right],\qquad L^{\mathrm{strict}}_p=\mathbf{1}\left[\exists\,s\in\pi^{-1}(p):\ T_s\vee D_s\right]$")
+eq("vaf", r"$\mathrm{VAF}_{v}=\dfrac{a_v}{d_v},\qquad \rho_v=\dfrac{\mathrm{VAF}_v}{\max_{u\,\in\,\mathcal{V}(s(v))}\mathrm{VAF}_u}$")
+eq("mask", r"$\mathcal{P}_g=\left\{p:\ \exists\,s\in\pi^{-1}(p),\ C_{\mathrm{panel}(s),\,g}=1\right\}$")
+eq("ratio", r"$R_k=\dfrac{|\,\mathcal{L}\setminus\mathcal{A}_k\,|}{|\,\mathcal{A}_k\setminus\mathcal{L}\,|},\qquad \mathcal{A}_1\subseteq\mathcal{A}_2\subseteq\mathcal{A}_3$")
+eq("hyper", r"$\Pr(n_{11}=k)=\dfrac{\binom{n_{1\cdot}}{k}\binom{n_{2\cdot}}{n_{\cdot1}-k}}{\binom{N}{n_{\cdot1}}},\qquad \mathbb{E}[n_{11}]=\dfrac{n_{1\cdot}\,n_{\cdot1}}{N}$")
+eq("phi", r"$\phi=\dfrac{n_{11}n_{22}-n_{12}n_{21}}{\sqrt{n_{1\cdot}\,n_{2\cdot}\,n_{\cdot1}\,n_{\cdot2}}},\qquad V=|\phi|\ \mathrm{for\ a}\ 2\times2\ \mathrm{table}$")
+eq("mh", r"$\hat{\psi}_{\mathrm{MH}}=\dfrac{\sum_k n_{11k}\,n_{22k}/N_k}{\sum_k n_{12k}\,n_{21k}/N_k}$")
+eq("logit", r"$\mathrm{logit}\,\Pr(L_p=1)=\beta_0+\beta_1 M_p+\sum_{j}\gamma_j\,\mathbf{1}[\mathrm{panel}_p=j]+\kappa\,\log(1+m_p)+\eta^{\top}z_p$")
+eq("cox", r"$h_p(t)=h_0(t)\exp(x_p^{\top}\beta),\qquad R(t)=\{\,j:\ e_j<t\leq T_j\,\}$")
+eq("pl", r"$\mathcal{L}(\beta)=\prod_{p:\,\delta_p=1}\dfrac{\exp(x_p^{\top}\beta)}{\sum_{j\in R(T_p)}\exp(x_j^{\top}\beta)}$")
+eq("power", r"$B_p\sim\mathrm{Bern}(q_B),\quad \mathrm{logit}\,\Pr(L_p=1\mid B_p)=\alpha_0+\log\theta\cdot B_p,\quad \widehat{\mathrm{power}}(\theta)=\frac{1}{K}\sum_{i=1}^{K}\mathbf{1}[p_i<0.05]$")
+eq("powerexact", r"$\mathrm{power}_{\mathrm{cond}}(\theta)=\sum_{k\,\in\,\mathcal{C}}\Pr_{\theta}(n_{11}=k\mid n_{1\cdot},n_{\cdot1},N),\qquad \Pr_{\theta}(n_{11}=k)\propto\binom{n_{1\cdot}}{k}\binom{n_{2\cdot}}{n_{\cdot1}-k}\theta^{k}$")
+
+# Fig 1 — pipeline schematic
+from matplotlib.patches import FancyBboxPatch
+fig, ax = plt.subplots(figsize=(7.0, 3.3)); ax.axis("off"); ax.set_xlim(0, 10); ax.set_ylim(0, 5)
+def bx(x, y, t, fc="#f4f3ef", ec=INK2, w=2.0, h=0.9, tc=INK):
+    ax.add_patch(FancyBboxPatch((x - w/2, y - h/2), w, h, boxstyle="round,pad=0.02,rounding_size=0.1", fc=fc, ec=ec, lw=1.2))
+    ax.text(x, y, t, ha="center", va="center", fontsize=7.6, color=tc)
+def ar(x1, y1, x2, y2):
+    ax.annotate("", xy=(x2, y2), xytext=(x1, y1), arrowprops=dict(arrowstyle="-|>", color=INK2, lw=1.2, shrinkA=3, shrinkB=3))
+bx(1.1, 4.1, "Mutations\n(MAF)"); bx(1.1, 2.9, "Structural\nvariants"); bx(1.1, 1.7, "Discrete CNA\n+ segments"); bx(1.1, 0.5, "Clinical +\npanel matrix")
+bx(3.6, 2.9, "Event-level\nSV collapse", "#e3eefb", C1); bx(3.6, 1.7, "Panel-coverage\nmask", "#e3eefb", C1)
+bx(3.6, 4.1, "Variant class\n+ VAF / ρ", "#e3eefb", C1)
+bx(6.1, 2.9, "Patient-level\nmatrix Y, L, A_k", "#e3eefb", C1, w=2.1)
+bx(8.6, 4.1, "Exact tests,\nCMH, logistic", "#fde9df", C2); bx(8.6, 2.9, "Delayed-entry\nCox model", "#fde9df", C2)
+bx(8.6, 1.7, "Power by\nsimulation", "#fde9df", C2); bx(8.6, 0.5, "Independent\ntriangulation", "#fde9df", C2)
+for y in (4.1,): ar(2.1, y, 2.6, y)
+ar(2.1, 2.9, 2.6, 2.9); ar(2.1, 1.7, 2.6, 1.7); ar(2.1, 0.5, 2.6, 1.6)
+for y in (4.1, 2.9, 1.7): ar(4.6, y, 5.05, 2.9)
+for y in (4.1, 2.9, 1.7, 0.5): ar(7.15, 2.9, 7.6, y)
+fig.tight_layout(); fig.savefig(f"{FIG}/fig1_pipeline.png"); plt.close(fig)
+
+# Fig 2 — SV structural coupling
+fig, axs = plt.subplots(1, 2, figsize=(7.0, 2.6), gridspec_kw={"width_ratios": [1.1, 1]})
+ax = axs[0]
+vals = [len(pairs_only_single), len(pairs_all) - len(pairs_only_single)]
+ax.barh([0], [vals[0]], color=C2, height=0.45, edgecolor="white", lw=1.5)
+ax.barh([0], [vals[1]], left=[vals[0]], color=C1L, height=0.45, edgecolor="white", lw=1.5)
+ax.text(vals[0] / 2, 0, f"single record only\n{vals[0]}", ha="center", va="center", fontsize=8, color="white")
+ax.text(vals[0] + vals[1] / 2, 0, f"distinct-record support\n{vals[1]}", ha="center", va="center", fontsize=8, color=INK)
+ax.set_yticks([]); ax.set_xlabel("Within-sample co-fusion gene pairs"); ax.grid(axis="y", visible=False)
+ax.set_title("A", loc="left", fontweight="bold")
+ax = axs[1]
+lab = [f"{a}–{b}" for a, b, n, s in tier1_res]
+col = [C2 if (n > 0 and s == n) else C1L for a, b, n, s in tier1_res]
+ax.barh(range(len(lab)), [1] * len(lab), color=col, height=0.6, edgecolor="white")
+ax.set_yticks(range(len(lab)), lab, fontsize=7.5); ax.invert_yaxis(); ax.set_xticks([]); ax.grid(False)
+ax.spines["bottom"].set_visible(False)
+for i, (a, b, n, s) in enumerate(tier1_res):
+    ax.text(0.5, i, "same record" if (n > 0 and s == n) else "distinct records", ha="center", va="center",
+            fontsize=7.5, color="white" if (n > 0 and s == n) else INK)
+ax.set_title("B", loc="left", fontweight="bold")
+fig.tight_layout(); fig.savefig(f"{FIG}/fig2_svcoupling.png"); plt.close(fig)
+
+# Fig 3 — VAF / rho distribution
+fig, axs = plt.subplots(1, 2, figsize=(7.0, 2.5))
+axs[0].hist(tr.VAF, bins=np.linspace(0, 1, 21), color=C1, edgecolor="white")
+axs[0].axvline(0.5, color=INK2, lw=1, ls="--"); axs[0].set_xlabel("VAF of NF1 truncations"); axs[0].set_ylabel("Variants")
+axs[0].set_title("A", loc="left", fontweight="bold")
+axs[1].hist(tr.rho.clip(upper=1), bins=np.linspace(0, 1, 21), color=C1, edgecolor="white")
+axs[1].axvline(0.5, color=INK2, lw=1, ls="--"); axs[1].set_xlabel(r"$\rho$ = VAF / max VAF in sample")
+axs[1].set_title("B", loc="left", fontweight="bold")
+fig.tight_layout(); fig.savefig(f"{FIG}/fig3_vaf.png"); plt.close(fig)
+
+# Fig 4 — comparator tiers
+fig, ax = plt.subplots(figsize=(7.0, 2.6))
+y = np.arange(3); h = 0.36
+b1 = ax.barh(y - h/2, [r[1] for r in tier_rows], h, color=C1, edgecolor="white", label=r"$|\mathcal{L}\setminus\mathcal{A}_k|$  NF1-LoF only")
+b2 = ax.barh(y + h/2, [r[2] for r in tier_rows], h, color=C2, edgecolor="white", label=r"$|\mathcal{A}_k\setminus\mathcal{L}|$  comparator only")
+for bars in (b1, b2):
+    for b in bars:
+        ax.text(b.get_width() + 0.8, b.get_y() + b.get_height()/2, str(int(b.get_width())), va="center", fontsize=8)
+for i, r in enumerate(tier_rows):
+    ax.text(67, i, f"$R_{i+1}$ = {r[4]:.1f}\noverlap {r[3]}", va="center", fontsize=8, color=INK2)
+ax.set_yticks(y, [r[0] for r in tier_rows], fontsize=7.8); ax.invert_yaxis(); ax.set_xlim(0, 76)
+ax.set_xlabel("Patients"); ax.grid(axis="y", visible=False)
+ax.legend(frameon=False, fontsize=7.8, loc="lower center", bbox_to_anchor=(0.4, -0.5), ncol=2)
+fig.tight_layout(); fig.savefig(f"{FIG}/fig4_tiers.png"); plt.close(fig)
+
+# Fig 5 — forest plot of logistic models
+fig, ax = plt.subplots(figsize=(7.0, 2.7))
+labs = [m[0] for m in models][::-1]; est = [m[1] for m in models][::-1]
+for i, (o, l, u, p) in enumerate(est):
+    c = C2 if "TP53" in labs[i] else C1
+    ax.plot([l, u], [i, i], color=c, lw=2); ax.plot(o, i, "o", color=c, ms=6, mec="white", mew=1)
+    ax.text(10.5, i, f"{o:.2f} ({l:.2f}–{u:.2f})", va="center", fontsize=7.8, color=INK2)
+ax.axvline(1, color=INK2, lw=1, ls="--"); ax.set_xscale("log"); ax.set_xlim(0.5, 9)
+ax.set_xticks([0.5, 1, 2, 4, 8], ["0.5", "1", "2", "4", "8"]); ax.set_yticks(range(len(labs)), labs, fontsize=7.8)
+ax.set_xlabel("Odds ratio for NF1-LoF (95% CI, log scale)"); ax.grid(axis="y", visible=False)
+fig.tight_layout(); fig.savefig(f"{FIG}/fig5_forest.png"); plt.close(fig)
+
+# Fig 6 — power curve
+fig, ax = plt.subplots(figsize=(5.6, 2.6))
+ax.plot(thetas, pw, "-o", color=C1, lw=2, ms=5, mec="white", label="Simulated (Bernoulli margins)")
+ax.plot(thetas, pw_exact, "--s", color=INK2, lw=1.3, ms=4, mec="white", label="Exact conditional (fixed margins)")
+ax.legend(frameon=False, fontsize=7.8, loc="center right")
+ax.axhline(0.8, color=INK2, lw=1, ls="--"); ax.text(6.25, 0.76, "80% power", fontsize=8, color=INK2, ha="right", va="top"); ax.set_xlim(0.6, 6.3)
+ax.axvline(or_ppm.statistic, color=C2, lw=1, ls=":")
+ax.text(or_ppm.statistic + 0.04, 0.08, f"observed OR {or_ppm.statistic:.2f}", rotation=90, fontsize=7.8, color=C2, va="bottom")
+ax.set_xlabel(r"True odds ratio $\theta$"); ax.set_ylabel("Power (Fisher, α = 0.05)"); ax.set_ylim(0, 1.02)
+fig.tight_layout(); fig.savefig(f"{FIG}/fig6_power.png"); plt.close(fig)
+
+# =============================================================================================
+# 3. Document
+# =============================================================================================
+FD = "/System/Library/Fonts/Supplemental/"
+for n, f in [("TNR", "Times New Roman.ttf"), ("TNR-B", "Times New Roman Bold.ttf"), ("TNR-I", "Times New Roman Italic.ttf"),
+             ("TNR-BI", "Times New Roman Bold Italic.ttf")]:
+    pdfmetrics.registerFont(TTFont(n, FD + f))
+addMapping("TNR", 0, 0, "TNR"); addMapping("TNR", 1, 0, "TNR-B"); addMapping("TNR", 0, 1, "TNR-I"); addMapping("TNR", 1, 1, "TNR-BI")
+base = ParagraphStyle("b", fontName="TNR", fontSize=10.5, leading=14, alignment=TA_JUSTIFY, spaceAfter=6)
+S = {"title": ParagraphStyle("t", parent=base, fontName="TNR-B", fontSize=15.5, leading=19.5, alignment=TA_CENTER, spaceAfter=10),
+     "auth": ParagraphStyle("a", parent=base, fontSize=11, alignment=TA_CENTER, spaceAfter=2),
+     "aff": ParagraphStyle("af", parent=base, fontName="TNR-I", fontSize=9.5, alignment=TA_CENTER, spaceAfter=12),
+     "h1": ParagraphStyle("h1", parent=base, fontName="TNR-B", fontSize=12, leading=15, spaceBefore=10, spaceAfter=5, alignment=TA_LEFT),
+     "h2": ParagraphStyle("h2", parent=base, fontName="TNR-BI", fontSize=10.5, spaceBefore=6, spaceAfter=3, alignment=TA_LEFT),
+     "abs": ParagraphStyle("abs", parent=base, fontSize=10, leading=13, leftIndent=24, rightIndent=24),
+     "body": base,
+     "cap": ParagraphStyle("c", parent=base, fontSize=9, leading=11.5, spaceAfter=10),
+     "ref": ParagraphStyle("r", parent=base, fontSize=9, leading=11.5, leftIndent=14, firstLineIndent=-14, alignment=TA_LEFT, spaceAfter=3),
+     "cell": ParagraphStyle("cl", parent=base, fontSize=8.5, leading=10.5, alignment=TA_LEFT, spaceAfter=0),
+     "cellb": ParagraphStyle("cb", parent=base, fontName="TNR-B", fontSize=8.5, leading=10.5, alignment=TA_LEFT, spaceAfter=0),
+     "left": ParagraphStyle("left", parent=base, alignment=TA_LEFT),
+     "code": ParagraphStyle("code", fontName="Courier", fontSize=8, leading=10.2, alignment=TA_LEFT)}
+P = lambda t, s="body": Paragraph(t, S[s])
+story = []
+
+def equation(name, num, scale=0.5):
+    iw, ih = ImageReader(EQ[name]).getSize()
+    w = iw / 300 * inch * scale * 1.6; hgt = ih / 300 * inch * scale * 1.6
+    if w > 5.6 * inch: hgt *= 5.6 * inch / w; w = 5.6 * inch
+    t = Table([[Image(EQ[name], width=w, height=hgt), Paragraph(f"({num})", S["body"])]], colWidths=[6.0 * inch, 0.5 * inch])
+    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "CENTER"),
+                           ("ALIGN", (1, 0), (1, 0), "RIGHT"), ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+    story.append(t)
+
+def figure(path, caption, width=6.4):
+    iw, ih = ImageReader(path).getSize()
+    story.append(KeepTogether([Image(path, width=width * inch, height=width * inch * ih / iw), Spacer(1, 4), P(caption, "cap")]))
+
+def table(rows, widths, caption):
+    data = [[Paragraph(c, S["cellb" if i == 0 else "cell"]) for c in r] for i, r in enumerate(rows)]
+    t = Table(data, colWidths=[w * inch for w in widths], repeatRows=1)
+    t.setStyle(TableStyle([("LINEABOVE", (0, 0), (-1, 0), 0.8, colors.black), ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.black),
+                           ("LINEBELOW", (0, -1), (-1, -1), 0.8, colors.black), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5)]))
+    story.append(KeepTogether([P(caption, "cap"), t, Spacer(1, 10)]))
+
+def algorithm(title, lines):
+    body = [[Paragraph(f"<b>{title}</b>", S["cell"])]] + [[Paragraph(l.replace(" ", "&nbsp;"), S["code"])] for l in lines]
+    t = Table(body, colWidths=[6.5 * inch])
+    t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#52514e")),
+                           ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f4f3ef")),
+                           ("LINEBELOW", (0, 0), (-1, 0), 0.4, colors.HexColor("#52514e")),
+                           ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 6)]))
+    story.append(KeepTogether([t, Spacer(1, 10)]))
+
+f2 = lambda x: f"{x:.2f}"
+mo = {m[0]: m[1] for m in models}
+
+# ---------------- Title & abstract
+story += [P("Event-level deduplication and panel-aware analysis of indirect RAS-pathway activation in targeted tumour "
+            "sequencing: a reproducible case study of NF1 loss in MSK-IMPACT breast cancer", "title"),
+          P("Shay Maor", "auth"), P("Independent Researcher", "aff"),
+          P("Abstract", "h1"),
+          P(f"<b>Motivation.</b> Gene co-occurrence analysis of targeted tumour-sequencing data is widely used to nominate "
+            f"cooperating alterations and drug hypotheses, but several properties of panel data can produce spurious signals: "
+            f"structural-variant (SV) records that list both partner genes of one rearrangement, genes absent from some panels "
+            f"but zero-filled in the matrix, and confounding by panel, era and mutation burden. "
+            f"<b>Methods.</b> We assemble established corrections into a reproducible patient-level pipeline that (i) collapses SV records to events, (ii) calls loss-of-function "
+            f"(LoF) from mutations, copy number and SVs with a relative-VAF descriptor, (iii) masks tests to patients whose panels cover "
+            f"each gene, (iv) estimates associations with exact, stratified and covariate-adjusted models, (v) fits survival "
+            f"models with delayed entry, and (vi) estimates power exactly and by simulation. We apply it to the MSK-IMPACT breast cohort "
+            f"({N_S:,} samples, {N_P:,} patients) to test whether NF1 loss, an indirect activator of wild-type RAS, defines a "
+            f"population for RAS(ON) inhibition. "
+            f"<b>Results.</b> {len(pairs_only_single)} of {len(pairs_all)} within-sample co-fusion gene pairs ({frac_single:.0%}) "
+            f"were supported only by a single SV record, including {len(tier1_artifact)} of the {len(tier1)} previously reported "
+            f"Tier-1 pairs (NF1–PPM1D, RAD51C–PPM1D, BCAS3–BRIP1); all {len(tier1)} rested on a single patient. <i>PPM1D</i> copy number was zero-filled on IMPACT341 (0 of {panel_n['IMPACT341']} samples non-zero). "
+            f"NF1-LoF affected {len(L)} patients ({len(L)/N_P:.1%}); the ratio of NF1-LoF to RAS-pathway comparator patients fell "
+            f"from {tier_rows[0][4]:.1f} to {tier_rows[2][4]:.1f} as the comparator widened. A metastatic enrichment (crude OR "
+            f"{f2(mo['Metastatic, crude'][0])}) attenuated after panel and burden adjustment (OR "
+            f"{f2(mo['Metastatic | panel, burden'][0])}, 95% CI {f2(mo['Metastatic | panel, burden'][1])}–"
+            f"{f2(mo['Metastatic | panel, burden'][2])}), whereas TP53 co-occurrence within HR+ tumours persisted (adjusted OR "
+            f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}). "
+            f"<b>Conclusions.</b> Applying established event-level and panel-aware practice reclassified {len(tier1_artifact)} of "
+            f"{len(tier1)} headline co-occurrence signals as single rearrangements in this legacy-format cohort. The surviving biological hypothesis, that NF1-deficient breast cancers might respond to RAS(ON) "
+            f"inhibition, is plausible but untested. Code and outputs are fully reproducible.", "abs")]
+
+# ---------------- 1. Introduction
+story += [P("1. Introduction", "h1"),
+P("Targeted sequencing panels such as MSK-IMPACT [1] generate large, harmonised cohorts that are widely mined through portals "
+  "such as cBioPortal [2, 3]. A common secondary analysis is to search for genes that are altered together more (or less) often "
+  "than expected, interpreting co-occurrence as cooperation and mutual exclusivity as pathway redundancy, although "
+  "tumour-specific alteration rates can produce both patterns by chance [4, 25]. Panel data have "
+  "properties that can mislead such analyses. Structural-variant tables list each rearrangement under every gene it touches, so "
+  "the partners of a single event are perfectly coupled. Panels differ in content across versions, and genes absent from a panel "
+  "may be encoded as unaltered rather than missing. Panel version correlates with sequencing era and sample type, and mutation "
+  "burden inflates the chance that any two genes are hit."),
+P("This study arose from an exploratory analysis of the same cohort which reported an NF1–PPM1D co-fusion and, through the "
+  "biology of NF1, linked it to daraxonrasib, a RAS(ON) inhibitor that engages both mutant and wild-type RAS-GTP [5, 6] and "
+  "was approved in 2026 for previously treated metastatic pancreatic cancer [7, 8]. NF1 encodes the RAS GTPase-activating "
+  "protein; its loss activates wild-type RAS without a RAS mutation [9]. None of the individual corrections used here is new: "
+  "current cBioPortal formats store one structural variant per row [26], panel-aware alteration frequencies are standard "
+  "in portal and consortium analyses, confounding of co-occurrence by burden and subtype is well described [4, 25], and "
+  "delayed-entry adjustment is recommended for clinical-genomic cohorts [24]. Our contribution is a quantified, fully "
+  "reproducible case study: we apply these corrections together to a widely used cohort distributed in the legacy "
+  "one-gene-per-row fusion format, measure how much of a published exploratory signal they remove, and re-test the "
+  "biological hypothesis that motivated it.")]
+
+figure(f"{FIG}/fig1_pipeline.png",
+       "<b>Figure 1.</b> Analysis pipeline. Raw cBioPortal tables (left) are processed by three corrective steps (blue): "
+       "variant classification with a clonality proxy, event-level SV collapse, and panel-coverage masking. They are then "
+       "collapsed to a patient-level matrix and analysed with the statistical modules at right (orange).", width=6.4)
+
+# ---------------- 2. Data & notation
+story += [P("2. Data and notation", "h1"),
+P(f"We used the public breast_msk_2018 study [10] from cBioPortal: {N_S:,} tumour samples from {N_P:,} patients sequenced on "
+  f"IMPACT341 (n = {panel_n['IMPACT341']}), IMPACT410 (n = {panel_n['IMPACT410']}) or IMPACT468 (n = {panel_n['IMPACT468']}). "
+  f"Inputs were the mutation annotation file, the SV table ({n_records} records), the discrete copy-number matrix (values "
+  f"−2, −1.5, 0, +2), hg19 segmented copy number, sample- and patient-level clinical tables, and the gene-panel matrix."),
+P("Let <i>S</i> be the set of samples, <i>P</i> the set of patients and π the sample-to-patient map. For a gene g and sample s, let "
+  "X<sub>sg</sub> ∈ {0, 1} indicate an alteration of a given class. Patient-level indicators are obtained by the maximum over "
+  "a patient's samples:")]
+equation("collapse", 1)
+P_ = None
+story += [P("Covariates were defined per patient: HR status from the patient-level clinical review; M<sub>p</sub> = 1 if any "
+            "sample is a metastasis; panel<sub>p</sub> as the panel of the patient's first listed sample; and m<sub>p</sub>, the "
+            "count of non-silent mutations outside NF1 and TP53 summed over the patient's samples, so that the burden covariate "
+            "is not mechanically correlated with the outcome.")]
+
+# ---------------- 3. Methods
+story += [P("3. Methods", "h1"), P("3.1 Event-level representation of structural variants", "h2"),
+P("Each SV record r carries a sample s(r), a gene symbol and an annotation describing the breakpoints. Records of the same "
+  "sample with an identical breakpoint annotation (or, where the annotation is missing, the same fusion label) describe one "
+  "physical event e with partner set G<sub>e</sub>. The fusion label is not used as a key when an annotation is present, because "
+  f"gene-symbol aliases split otherwise identical records: one event here is labelled both SPOP–PHB and SPOP–PHB1, so a "
+  f"label-based key yields {n_naive_key} events instead of {n_events}. A naive co-occurrence count treats every gene listed in a "
+  "sample as an independent hit; an event-aware count requires the two genes to be supported by distinct events "
+  "<i>E</i><sub>s</sub> of the same sample:")]
+equation("pairs", 2)
+story += [P("Pairs for which n<super>naive</super> > 0 but n<super>event</super> = 0 arise from a single rearrangement. They may "
+            "reflect selection of that rearrangement, but provide no evidence that two independent alterations were co-selected. "
+            "Counting per sample also prevents one rearrangement, sequenced in two samples of the same patient, from being "
+            "mistaken for two independent events.")]
+algorithm("Algorithm 1. Event-level SV collapse", [
+    "input : SV table with columns (sample, gene, fusion, annotation)",
+    "for each record r:  key(r) <- sample(r) | (annotation(r) if present else fusion(r))",
+    "for each key k:     G_k <- { gene(r) : key(r) = k }          # partner set of one event",
+    "for each sample s:  E_s <- { k : sample(k) = s }",
+    "pair (g,h) is event-supported in s  iff  exists k != k' in E_s with g in G_k, h in G_k'",
+    "report n_naive, n_event and the list of coupled pairs (n_naive > 0, n_event = 0)"])
+
+story += [P("3.2 Multi-modal loss-of-function calling", "h2"),
+P("For NF1 we define three sample-level evidence indicators: T<sub>s</sub>, a truncating mutation (nonsense, frameshift or "
+  "canonical splice site); D<sub>s</sub>, a deep deletion (discrete copy number −2); and V<sub>s</sub>, any NF1 SV record. "
+  "Missense and in-frame variants, which are mostly of uncertain significance, and shallow losses (−1.5) are excluded. "
+  "The primary and strict calls are:")]
+equation("lof", 3)
+story += [P("Because NF1 is a tumour suppressor, a single heterozygous truncation need not inactivate the protein. For each "
+            "truncation v with a<sub>v</sub> alternate reads out of d<sub>v</sub> total reads we compute the variant allele fraction "
+            "and its value relative to the highest-VAF variant in the set <i>V</i>(s(v)) of variants in the same sample, a "
+            "purity-free descriptor:")]
+equation("vaf", 4)
+story += [P("Variants with ρ < 0.5 are flagged as possibly subclonal, or as sharing a sample with a maximum-VAF variant that "
+            "is copy-number amplified or under loss of heterozygosity. ρ cannot distinguish heterozygous from homozygous clonal "
+            "variants: that requires allele-specific copy number, as in purity- and ploidy-corrected cancer-cell-fraction "
+            "estimates [27]. Two truncations in one sample, or a deep deletion, are taken as evidence of biallelic loss.")]
+
+story += [P("3.3 Panel-aware masking", "h2"),
+P("Let C<sub>jg</sub> = 1 if panel j assays gene g. Tests involving g are restricted to the covered patient set:")]
+equation("mask", 5)
+story += [P("C was taken from the cBioPortal datahub gene-panel definitions for IMPACT341, IMPACT410 and IMPACT468. An "
+            "empirical check (a gene whose discrete copy number is identically zero on one panel but non-zero on others) is "
+            f"only a screen: in this cohort it flagged {screen_n} genes for IMPACT341, of which {screen_fp} are in fact on the "
+            "panel and simply had no copy-number calls.")]
+
+story += [P("3.4 RAS-pathway comparator sets", "h2"),
+P("Let <i>L</i> = {p : L<sub>p</sub> = 1}. We define nested comparator sets: <i>A</i><sub>1</sub>, canonical KRAS/NRAS/HRAS missense "
+  "hotspots (codons 12, 13, 61, 117, 146); <i>A</i><sub>2</sub>, <i>A</i><sub>1</sub> plus BRAF (464, 466, 469, 597, 600, 601), MAP2K1 "
+  "(56, 57, 67, 203) and PTPN11 (60, 61, 69, 72, 76) hotspots; and <i>A</i><sub>3</sub>, <i>A</i><sub>2</sub> plus amplification (+2) of "
+  "KRAS, NRAS, BRAF, RAF1 or MAP2K1. The size of the 'indirect-only' population relative to each comparator is summarised by:")]
+equation("ratio", 6)
+
+story += [P("3.5 Exact and stratified association tests", "h2"),
+P("For a 2 × 2 table with cell counts n<sub>ij</sub> (index 1 = altered, 2 = unaltered for each gene), margins "
+  "n<sub>i·</sub>, n<sub>·j</sub> and total N, Fisher's exact test [11] conditions on the margins, under which the "
+  "double-altered cell n<sub>11</sub> is hypergeometric:")]
+equation("hyper", 7)
+story += [P("Two-sided p-values sum the probabilities of all tables no more likely than the observed one. Odds ratios are "
+            "reported as conditional maximum-likelihood estimates with exact conditional 95% intervals. The original exploratory pipeline ranked pairs by Cramér's V [12], "
+            "which for a 2 × 2 table equals the absolute phi coefficient:")]
+equation("phi", 8)
+story += [P("Stratified associations, for example across HR status, use the Mantel–Haenszel pooled odds ratio [13] over "
+            "strata k, tested with the Cochran–Mantel–Haenszel statistic without continuity correction [22]:")]
+equation("mh", 9)
+
+story += [P("3.6 Confounder-adjusted logistic regression", "h2"),
+P("To separate biological enrichment from design effects we fit logistic models for L<sub>p</sub> with panel fixed effects, a "
+  "log burden term with coefficient κ, and further covariates z<sub>p</sub> (HR status, lobular histology, or TP53 status as "
+  "appropriate):")]
+equation("logit", 10)
+story += [P("Because hypermutated tumours accrue NF1 truncations as passengers, burden may partly mediate rather than confound "
+            "the metastatic association, so adjustment for it could be conservative. The TP53 model has about 45 events for six "
+            "parameters, which is adequate but not generous.")]
+
+story += [P("3.7 Survival with delayed entry", "h2"),
+P("Overall survival T<sub>p</sub> is measured from diagnosis, but patients enter the cohort only at sequencing, time "
+  "e<sub>p</sub> after diagnosis. Ignoring this left truncation creates immortal-time bias. We fit Cox proportional-hazards "
+  "models [14] in which patient p contributes to the risk set only after entry [15, 23, 24]:")]
+equation("cox", 11)
+equation("pl", 12)
+story += [P(f"with δ<sub>p</sub> the death indicator and x<sub>p</sub> = (NF1-LoF, HR+, metastatic sample, TP53). Ties use "
+            f"the Breslow approximation. statsmodels includes a subject whose entry time equals an event time in that risk set "
+            f"(e<sub>j</sub> ≤ t); {n_tie} patients entered at an observed death time. Negative entry times "
+            f"(sequencing before the recorded diagnosis date; n = {n_clip}) were set to 0, and {n_excl} patients whose entry "
+            f"was not before the end of follow-up were excluded.")]
+
+story += [P("3.8 Power by simulation", "h2"),
+P("For the NF1 × PPM1D test we computed power in two ways. The simulation draws cohorts of the observed size with "
+  "Bernoulli margins at the observed rates (q<sub>B</sub> = observed PPM1D-gain rate) under a logistic alternative with "
+  "true odds ratio θ, applies the two-sided Fisher test at α = 0.05, and averages over K = 2,000 replicates per θ "
+  f"(seed {SEED}). The intercept α<sub>0</sub> is set from the marginal NF1-LoF rate, which differs negligibly from the "
+  "rate among PPM1D-unaltered patients because PPM1D gain is rare:")]
+equation("power", 13)
+story += [P("The exact alternative conditions on the observed margins. Under θ, n<sub>11</sub> follows Fisher's noncentral "
+            "hypergeometric distribution, and power is its mass on the rejection region <i>C</i> of the two-sided test at θ = 1:")]
+equation("powerexact", 14)
+story += [P(f"Here <i>C</i> = {{n<sub>11</sub> ≥ {min(reject_region)}}}: with these margins no table can reach significance in "
+            f"the exclusivity direction, so the two-sided test is effectively one-sided towards co-occurrence.")]
+
+story += [P("3.9 Independent verification", "h2"),
+P("After the primary analysis, a separate review agent re-derived every number from raw files, re-ran key tests under "
+  "alternative specifications (one sample per patient, panel and burden adjustment, broader comparators, zygosity), checked "
+  "external claims against primary sources, and searched for supporting and contradicting precedent. Claims were retained only "
+  "when they held from more than one direction. A second review of this manuscript checked each equation against the code "
+  "and library documentation. All corrections are incorporated. Every number is recomputed from raw data by the build "
+  "script, and key values are asserted against constants recorded from the analysis notebook.")]
+
+story += [P("3.10 Software and reproducibility", "h2"),
+P(f"Python {platform.python_version()}, pandas {pd.__version__}, NumPy {np.__version__}, SciPy {scipy.__version__} [16], "
+  f"statsmodels {statsmodels.__version__} [17] and matplotlib {matplotlib.__version__}. All stochastic steps use seed {SEED}. "
+  "The analysis notebook and the scripts that generate this manuscript are in the public repository listed under Data and code "
+  "availability.")]
+
+# ---------------- 4. Results
+story += [P("4. Results", "h1"), P("4.1 Structural coupling accounts for nearly half of co-fusion pairs", "h2"),
+P(f"The SV table contained {n_records} records describing {n_events} events, of which {n_multi} listed two or more genes. "
+  f"Across samples, {len(pairs_in_record)} of {len(pairs_all)} within-sample co-fusion gene pairs occurred inside a single "
+  f"record, and {len(pairs_only_single)} ({frac_single:.1%}) had no support from any distinct record (Figure 2A). Of the "
+  f"{len(tier1)} Tier-1 pairs reported by the exploratory analysis, {len(tier1_artifact)} ({', '.join(tier1_artifact)}) "
+  f"were single events in every supporting sample (Figure 2B), as were two Tier-2 pairs ({', '.join(tier2_art)}). "
+  f"Every Tier-1 pair rested on a single patient, and {n_other_from_top2} of the {len(tier1_other)} pairs supported by "
+  f"distinct records came from just two highly rearranged samples. Distinct records therefore do not imply independent "
+  f"events, and a minimum-support filter (for example, at least two patients) would have removed all {len(tier1)}."),
+P(f"The NF1–PPM1D signal illustrates the mechanism. In the exploratory pipeline's balanced subset the 2 × 2 table was "
+  f"[[n<sub>11</sub>, n<sub>12</sub>], [n<sub>21</sub>, n<sub>22</sub>]] = [[1, 2], [1, 670]] (674 patients), giving "
+  f"φ = {phi:.3f} and Fisher p = {p_orig:.4f}: a 'significant' association resting on n<sub>11</sub> = 1, a single record "
+  f"listed under both genes. Segmented copy number for that sample showed no loss across the annotated ~29 Mb interval and a "
+  f"focal gain at the NF1 breakpoint in an ERBB2-amplified tumour, consistent with one junction of a complex 17q "
+  f"rearrangement rather than a deletion. The distal breakpoint lies ~39 kb upstream of PPM1D, so PPM1D itself is not "
+  f"disrupted: the 'PPM1D' label is a nearest-gene annotation.")]
+figure(f"{FIG}/fig2_svcoupling.png",
+       f"<b>Figure 2.</b> Structural coupling in the SV table. (A) Within-sample co-fusion gene pairs supported only by a single "
+       f"record (orange) or by at least one pair of distinct records (blue). (B) The {len(tier1)} Tier-1 pairs from the "
+       f"exploratory analysis; pairs in orange are single events in every supporting sample.")
+
+story += [P("4.2 Silent coverage gaps", "h2"),
+P(f"PPM1D copy number was non-zero in 0 of {panel_n['IMPACT341']} IMPACT341 samples, against {cov['IMPACT410']:.1%} and "
+  f"{cov['IMPACT468']:.1%} on IMPACT410 and IMPACT468. The official panel definitions confirm that PPM1D is absent from "
+  f"IMPACT341, so the matrix is zero-filled there. Both NF1–PPM1D and RAD51C–PPM1D index samples were IMPACT341, so their PPM1D copy number was never measured. "
+  f"Including uncovered samples dilutes any association towards the null, so all PPM1D tests below use the covered set "
+  f"(n = {N_sub:,}).")]
+
+story += [P("4.3 NF1 loss-of-function calls and clonality", "h2"),
+P(f"NF1-LoF was called in {len(L)} patients ({len(L)/N_P:.1%}): {len(T)} with truncating mutations, {len(D)} with deep "
+  f"deletion and {len(V - T - D)} by SVs alone (strict call: {len(L_strict)}). All {n_trunc} truncations lay in samples "
+  f"without an NF1 copy-number call. The median VAF was {vaf_med:.2f}, {frac_sub:.0%} had ρ < 0.5 (Figure 3), and only "
+  f"{n_two} patients carried two truncations in a sample. In {n_rho1} cases the NF1 truncation was itself the highest-VAF "
+  f"variant. Biallelic inactivation is therefore directly supported for a minority of calls, a limitation of panel data "
+  f"without allele-specific copy number.")]
+figure(f"{FIG}/fig3_vaf.png",
+       "<b>Figure 3.</b> Allele fractions of NF1 truncating variants. (A) Absolute VAF. (B) VAF relative to the highest-VAF "
+       "variant in the same sample (ρ, Eq. 4); values below 0.5 (dashed) suggest possible subclonality.")
+
+story += [P("4.4 Indirect vs direct pathway activation", "h2"),
+P(f"No NF1-LoF patient carried a canonical RAS hotspot ({len(A1)} patients). The ratio R<sub>k</sub> (Eq. 6) was "
+  f"{tier_rows[0][4]:.1f}, {tier_rows[1][4]:.1f} and {tier_rows[2][4]:.1f} for <i>A</i><sub>1</sub>–<i>A</i><sub>3</sub>, with "
+  f"{tier_rows[1][3]} and {tier_rows[2][3]} overlapping patients in the wider sets (Figure 4). {erbb2_L} of {len(L)} NF1-LoF "
+  f"patients were ERBB2-amplified. The 'eligibility gap' is therefore large against RAS-mutation criteria but not against "
+  f"pathway activation in general.")]
+figure(f"{FIG}/fig4_tiers.png",
+       "<b>Figure 4.</b> NF1-LoF patients compared with three nested RAS-pathway comparator sets. The ratio R<sub>k</sub> "
+       "and overlap are shown at right.")
+
+story += [P("4.5 Design effects vs biological associations", "h2"),
+P(f"Panel was strongly associated with sample type: {met_panel['IMPACT468']:.0%} of IMPACT468 samples were metastases, against "
+  f"{met_panel['IMPACT341']:.0%} (IMPACT341) and {met_panel['IMPACT410']:.0%} (IMPACT410). The crude association between "
+  f"metastatic sampling and NF1-LoF (OR {f2(mo['Metastatic, crude'][0])}, p = {mo['Metastatic, crude'][3]:.3f}) attenuated "
+  f"to {f2(mo['Metastatic | panel'][0])} with panel adjustment and {f2(mo['Metastatic | panel, burden'][0])} "
+  f"(95% CI {f2(mo['Metastatic | panel, burden'][1])}–{f2(mo['Metastatic | panel, burden'][2])}, "
+  f"p = {mo['Metastatic | panel, burden'][3]:.2f}) with burden added, and was no longer distinguishable from no association "
+  f"(Figure 5). The adjusted interval still contains the crude estimate, so the data are compatible with a modest true "
+  f"enrichment. By contrast, TP53 co-occurrence within HR+ "
+  f"tumours was stable (crude {f2(mo['TP53 in HR+, crude'][0])}; adjusted "
+  f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}, 95% CI "
+  f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][1])}–{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][2])})."),
+P(f"Among {n_hrm} HR+ patients with a metastatic sample, {n_esr} had an ESR1 missense mutation and {n_nf1m} had NF1-LoF; "
+  f"the overlap was 0 against an expectation of {E_esr:.2f} under independence (Eq. 7; Fisher p = {p_esr:.4f}; CMH test "
+  f"stratified by TP53, p = {p_esr_tp53:.3f}). This reproduces, with a different NF1 definition, the exclusivity described for "
+  f"this same cohort [10], so it is a re-derivation rather than independent replication.")]
+figure(f"{FIG}/fig5_forest.png",
+       "<b>Figure 5.</b> Logistic-regression odds ratios for NF1-LoF. The metastatic association (blue) attenuates towards the "
+       "null after adjustment for panel and mutation burden; the TP53 association within HR+ tumours (orange) is robust.")
+
+story += [P("4.6 NF1 × PPM1D after correction, and test power", "h2"),
+P(f"In the covered set, NF1-LoF and PPM1D gain (amplification or truncation) co-occurred in {int(t_ppm[1, 1])} patients "
+  f"(conditional OR {or_ppm.statistic:.2f}, exact 95% CI {ci_ppm[0]:.2f}–{ci_ppm[1]:.2f}, Fisher p = {p_ppm:.2f}; CMH by HR "
+  f"status OR {st_ppm.oddsratio_pooled:.2f}). Power was {pw[2]:.0%} by simulation (Eq. 13) and {pw_exact[2]:.0%} exactly "
+  f"(Eq. 14) for θ = 2, and {pw[3]:.0%} and {pw_exact[3]:.0%} for θ = 3, reaching 80% only near "
+  f"θ ≈ {next((t for t, p in zip(thetas, pw_exact) if p >= 0.8), '>6')} (Figure 6). "
+  f"The data therefore provide no evidence for the proposed co-selection but cannot exclude a moderate effect.")]
+figure(f"{FIG}/fig6_power.png",
+       f"<b>Figure 6.</b> Power of the two-sided Fisher test for NF1-LoF × PPM1D gain at the observed cohort size: simulated "
+       f"with Bernoulli margins (K = 2,000 replicates per θ; seed {SEED}) and exact at fixed margins. The dotted line marks the "
+       f"observed odds ratio.", width=5.2)
+
+story += [P("4.7 Survival", "h2"),
+P(f"In {len(sv):,} patients ({int(sv.event.sum())} deaths), NF1-LoF was not independently associated with overall survival "
+  f"(adjusted HR {HR_adj:.2f}, 95% CI {HR_ci[0]:.2f}–{HR_ci[1]:.2f}). The unadjusted delayed-entry estimate was "
+  f"{HR_u:.2f} ({HR_uci[0]:.2f}–{HR_uci[1]:.2f}), against {HR_u_naive:.2f} without delayed entry; adjusted, the "
+  f"corresponding values were {HR_adj:.2f} and {HR_naive:.2f}. These differences are small relative to the confidence "
+  f"intervals, so in this cohort the delayed-entry correction did not materially change the NF1 estimate, although it "
+  f"remains necessary in principle because entry is substantially delayed for many patients [24].")]
+
+table([["Claim", "Naive analysis", "After correction", "Correction applied"],
+       ["NF1–PPM1D co-occurrence", f"φ = {phi:.2f}, p = {p_orig:.3f}", "Single SV record; covered-set OR "
+        f"{or_ppm.statistic:.2f} (p = {p_ppm:.2f})", "Event collapse; panel mask"],
+       ["NF1-LoF vs RAS activation", f"{tier_rows[0][4]:.1f} : 1", f"{tier_rows[2][4]:.1f} : 1", "Broader comparator sets"],
+       ["Metastatic enrichment", f"OR {f2(mo['Metastatic, crude'][0])}", f"OR {f2(mo['Metastatic | panel, burden'][0])} ({f2(mo['Metastatic | panel, burden'][1])}–{f2(mo['Metastatic | panel, burden'][2])})",
+        "Panel + burden adjustment"],
+       ["TP53 in HR+", f"OR {f2(mo['TP53 in HR+, crude'][0])}", f"OR {f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}",
+        "Full adjustment (robust)"],
+       ["ESR1 exclusivity", f"0 vs {E_esr:.1f} expected", f"TP53-stratified p = {p_esr_tp53:.3f}", "Stratification (robust)"],
+       ["NF1 'loss'", f"{len(L)} patients", f"{n_two} with two hits; {frac_sub:.0%} of truncations ρ < 0.5", "Clonality proxy"]],
+      [1.45, 1.35, 2.2, 1.5],
+      "<b>Table 1.</b> Effect of each corrective step on the headline claims.")
+
+# ---------------- 5. Discussion
+story += [P("5. Discussion", "h1"),
+P("Three general lessons apply to co-occurrence analyses of any panel cohort. First, SV tables must be collapsed to events "
+  f"before gene pairs are counted; in this cohort {frac_single:.0%} of co-fusion pairs, and {len(tier1_artifact)} of "
+  f"{len(tier1)} Tier-1 pairs, were partners of one rearrangement. Event collapse is necessary but not sufficient: pairs "
+  "resting on one patient should also be filtered. Second, panel content must be checked gene by gene, because zero-filled genes masquerade as "
+  "wild-type and bias associations towards the null. Third, panel version, sample type and mutation burden are entangled, so "
+  "enrichment of an alteration in metastases should be tested with these terms in the model before it is read as therapy "
+  "selection. None of these steps is new, and current cBioPortal formats already store one event per row [26]; the "
+  "lesson is that cohorts still distributed in the legacy fusion format need them applied explicitly. Each step is cheap, "
+  "and together they changed the conclusions of the original analysis."),
+P("The biological hypothesis survives in narrower form. Daraxonrasib might work in breast cancers that have lost NF1: it "
+  "targets the same switch NF1 normally controls, and it inhibits that switch whether or not it is mutated. NF1-LoF is the most "
+  "common alteration at the RAS node itself in this cohort, is invisible to RAS-mutation eligibility rules, and co-occurs with "
+  "TP53 and avoids ESR1 in HR+ disease, the pattern of endocrine-resistant tumours. The external evidence is mixed. "
+  "The related compound RMC-7977 was active in NF1-associated tumour models [18]. Against that, NF1 truncations were among "
+  "the alterations acquired at progression on daraxonrasib in pancreatic cancer [19], NF1-selected trametinib had an objective "
+  "response rate of 4.3% [20], and the RAS-wild-type subgroup of the pancreatic trial was too small to show clear benefit [7]. "
+  "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21], any test in HR+ disease should "
+  "combine RAS(ON) inhibition with endocrine therapy. The appropriate next step is preclinical: NF1-deficient ER+ models, "
+  "stratified by biallelic versus heterozygous loss."),
+P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and zygosity is inferred from a "
+  "purity-free descriptor. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
+  "was found and handled, but differently annotated records of one event would escape collapse. The burden covariate is a count on panels of different size, partly absorbed by the panel fixed "
+  "effects. No treatment history is available, so endocrine resistance is inferred. The comparison literature derives from "
+  "the same cohort. No drug-response data were analysed.")]
+
+story += [P("Data and code availability", "h1"),
+P("All input data are public (cBioPortal, breast_msk_2018). The analysis notebook (<i>NF1 Indirect RAS Activation and "
+  "Daraxonrasib.ipynb</i>), its independent reviews, the official panel gene lists (<i>misc_data/</i>), and the script "
+  "that regenerates every number, figure and equation in this "
+  "manuscript (<i>preprint/build_compbio.py</i>) are at https://github.com/mentatpsi/RandomizedCancerGenomics.", "left"),
+P("Use of AI tools", "h1"),
+P("Analysis code, figures and manuscript text were drafted with Claude (Anthropic), an AI assistant, under the author's "
+  "direction. A separate AI review agent independently re-derived the results, tested robustness and checked sources. The author "
+  "verified key results and takes full responsibility for the content."),
+P("Competing interests and funding", "h1"),
+P("None declared. This manuscript presents methods and a research hypothesis; it is not medical advice.")]
+
+refs = [
+ "Cheng DT, et al. Memorial Sloan Kettering-Integrated Mutation Profiling of Actionable Cancer Targets (MSK-IMPACT). <i>J Mol Diagn</i>. 2015;17:251–264.",
+ "Cerami E, et al. The cBio cancer genomics portal. <i>Cancer Discov</i>. 2012;2:401–404.",
+ "Gao J, et al. Integrative analysis of complex cancer genomics and clinical profiles using the cBioPortal. <i>Sci Signal</i>. 2013;6:pl1.",
+ "Canisius S, Martens JWM, Wessels LFA. A novel independence test for somatic alterations in cancer shows that biology drives mutual exclusivity but chance explains most co-occurrence. <i>Genome Biol</i>. 2016;17:261.",
+ "Holderfield M, et al. Concurrent inhibition of oncogenic and wild-type RAS-GTP for cancer therapy. <i>Nature</i>. 2024;629:919–926.",
+ "Jiang J, et al. Translational and therapeutic evaluation of RAS-GTP inhibition by RMC-6236 in RAS-driven cancers. <i>Cancer Discov</i>. 2024;14:994–1017.",
+ "O'Reilly EM, Wainberg ZA, Hendifar AE, et al.; RASolute 302 Trial Investigators. Daraxonrasib or chemotherapy in previously treated metastatic pancreatic cancer. <i>N Engl J Med</i>. 2026. doi:10.1056/NEJMoa2605555.",
+ "US Food and Drug Administration. FDA approves daraxonrasib for metastatic pancreatic adenocarcinoma. 26 August 2026.",
+ "Ratner N, Miller SJ. A RASopathy gene commonly mutated in cancer: the neurofibromatosis type 1 tumour suppressor. <i>Nat Rev Cancer</i>. 2015;15:290–301.",
+ "Razavi P, et al. The genomic landscape of endocrine-resistant advanced breast cancers. <i>Cancer Cell</i>. 2018;34:427–438.",
+ "Fisher RA. <i>Statistical Methods for Research Workers</i>. 5th ed. Edinburgh: Oliver and Boyd; 1934.",
+ "Cramér H. <i>Mathematical Methods of Statistics</i>. Princeton University Press; 1946.",
+ "Mantel N, Haenszel W. Statistical aspects of the analysis of data from retrospective studies of disease. <i>J Natl Cancer Inst</i>. 1959;22:719–748.",
+ "Cox DR. Regression models and life-tables. <i>J R Stat Soc B</i>. 1972;34:187–220.",
+ "Andersen PK, Gill RD. Cox's regression model for counting processes: a large sample study. <i>Ann Stat</i>. 1982;10:1100–1120.",
+ "Virtanen P, et al. SciPy 1.0: fundamental algorithms for scientific computing in Python. <i>Nat Methods</i>. 2020;17:261–272.",
+ "Seabold S, Perktold J. statsmodels: econometric and statistical modeling with Python. <i>Proc 9th Python in Science Conf</i>. 2010:92–96. doi:10.25080/Majora-92bf1922-011.",
+ "Bai RY, Xu M, Lu Y, Liu J, Staedtke V. Pan-RAS inhibitor RMC-7977 is efficacious in treating NF1-related tumors. <i>Neuro-Oncol Adv</i>. 2025. doi:10.1093/noajnl/vdaf065.",
+ "Aronchik I, et al. Acquired resistance to the RAS(ON) multi-selective inhibitor daraxonrasib guides rational combination therapy strategies in pancreatic cancer. <i>Nat Med</i>. 2026.",
+ "Wisinski KB, et al. Trametinib in NF1- and GNA11/GNAQ-mutated tumors: NCI-MATCH (EAY131) subprotocols S1 and S2. <i>JCO Precis Oncol</i>. 2023 (PMID 37053535).",
+ "Zheng ZY, et al. Neurofibromin is an estrogen receptor-α transcriptional co-repressor in breast cancer. <i>Cancer Cell</i>. 2020;37:387–402.",
+ "Cochran WG. Some methods for strengthening the common χ<super>2</super> tests. <i>Biometrics</i>. 1954;10:417–451.",
+ "Andersen PK, Borgan Ø, Gill RD, Keiding N. <i>Statistical Models Based on Counting Processes</i>. New York: Springer; 1993.",
+ "Brown S, Lavery JA, Shen R, et al. Implications of selection bias due to delayed study entry in clinical genomic studies. <i>JAMA Oncol</i>. 2022;8:287–291.",
+ "van de Haar J, Canisius S, Yu MK, Voest EE, Wessels LFA, Ideker T. Identifying epistasis in cancer genomes: a delicate affair. <i>Cell</i>. 2019;177:1375–1383.",
+ "cBioPortal documentation. File formats: structural variant data (one event per row) and the deprecated fusion format. https://docs.cbioportal.org/file-formats/",
+ "Shen R, Seshan VE. FACETS: allele-specific copy number and clonal heterogeneity analysis tool for high-throughput DNA sequencing. <i>Nucleic Acids Res</i>. 2016;44:e131.",
+]
+story.append(P("References", "h1"))
+for i, r in enumerate(refs, 1):
+    story.append(P(f"{i}. {r}", "ref"))
+
+def footer(c, doc):
+    c.saveState(); c.setFont("TNR-I", 8); c.setFillColor(colors.HexColor("#52514e"))
+    c.drawString(inch, 0.55 * inch, "Preprint, not peer reviewed. Not medical advice.")
+    c.drawRightString(letter[0] - inch, 0.55 * inch, str(doc.page)); c.restoreState()
+doc = BaseDocTemplate(OUT, pagesize=letter, leftMargin=inch, rightMargin=inch, topMargin=0.9 * inch, bottomMargin=0.9 * inch,
+                      title="Event-level deduplication and panel-aware analysis of indirect RAS-pathway activation",
+                      author="Shay Maor")
+doc.addPageTemplates([PageTemplate(id="p", frames=[Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height, id="f")],
+                                   onPage=footer)])
+doc.build(story)
+print("wrote", OUT)
+print("power:", dict(zip(thetas, pw)))
