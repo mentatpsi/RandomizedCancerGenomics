@@ -37,3 +37,26 @@ Naive Bayes employs conditional probabilities and Bayes Theorem to determine cla
 I implemented Claude Code to determine statistical significance through Permutation Null Model and Fisher Exact Test for co-mutations. Also added Claude analysis leveraging biology research capabilities.
 
 
+
+### Orthogonal validation: TCGA BRCA and DepMap (December 2026)
+
+`additional_analysis/audit_orthogonal_tcga_depmap.ipynb` tests the hypothesis from the MSK-IMPACT analysis, that *NF1* loss-of-function activates wild-type RAS in breast cancer and could make it a target for RAS(ON) inhibitors such as daraxonrasib (RMC-6236), in two independent datasets:
+
+| Layer | Data | Result |
+|---|---|---|
+| MSK-IMPACT (main notebook) | Targeted DNA panel, 1,756 patients | 59 patients (3.4%) *NF1*-LoF, none with a RAS hotspot |
+| TCGA BRCA PanCancer Atlas | RNA-seq, 1,074 *RAS*-wild-type tumours | *NF1* mRNA lower in *NF1*-deficient tumours (p = 4×10⁻¹²); RAS/MAPK signature borderline overall (p = 0.053) but clearly raised in Basal-like tumours (BH q = 0.016) |
+| DepMap 24Q4 | CRISPR screens, 48 *RAS*-wild-type breast cell lines | 4 *NF1*-deficient lines (3 TNBC) more dependent on *HRAS* and *NRAS* (p = 0.017, 0.039) but not *KRAS*; not significant after correction (q ≈ 0.12–0.13) |
+
+The notebook downloads everything it needs on first run: cBioPortal data through its public API, and the DepMap 24Q4 files (~2.2 GB, MD5-verified) from Figshare. To reproduce:
+
+```bash
+cd additional_analysis
+pip install -r requirements.txt
+jupyter nbconvert --to notebook --execute --inplace audit_orthogonal_tcga_depmap.ipynb
+cd ../preprint && python build_preprint.py && python build_compbio.py
+```
+
+The notebook exports its result tables to `results/orthogonal_*.csv`, and both preprint build scripts read them, so re-running the notebook and then the build scripts keeps the manuscripts in sync.
+
+Archived release (v3): https://doi.org/10.5281/zenodo.24753412
