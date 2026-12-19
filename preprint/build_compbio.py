@@ -99,6 +99,15 @@ n_other_from_top2 = max(sum(set(support_samples(a, b)) <= set(combo) for a, b in
 tier2_art = [f"{a}–{b}" for a, b in [("NF1", "TIMP2"), ("ZFP64", "RAD51C")]
              if single_record(a, b)[0] > 0 and single_record(a, b)[0] == single_record(a, b)[1]]
 assert len(tier1_other) == 5 and n_other_from_top2 == 4 and len(tier2_art) == 2
+# The three 'Tier-2' pairs that also meet the Tier-1 support criterion (Section 2.1), classified the same way.
+tier2_extra = [("BRCA2", "STK11"), ("ERBB2", "KMT2C"), ("EP300", "PTEN")]
+tier2_extra_res = [(a, b) + single_record(a, b) for a, b in tier2_extra]
+# ERBB2-KMT2C pairs only at patient level: the two fusions are in different samples of one patient,
+# so no sample carries both and the pair never enters the per-sample counts at all.
+pair_pats = lambda a, b: (set(fus[fus.Hugo_Symbol == a].Tumor_Sample_Barcode.map(s2p)) &
+                          set(fus[fus.Hugo_Symbol == b].Tumor_Sample_Barcode.map(s2p)))
+assert [(n, s_) for a, b, n, s_ in tier2_extra_res] == [(1, 0), (0, 0), (1, 0)]
+assert len(pair_pats("ERBB2", "KMT2C")) == 1       # one patient, two samples, never the same sample
 
 # ---- 1a'. Reconstruction of the exploratory screen (Section 2.1): patient x fusion-gene matrix, 674-patient subset
 from sklearn.model_selection import train_test_split
@@ -116,6 +125,7 @@ _, x_test = train_test_split(xnet, test_size=0.5, random_state=42, shuffle=True)
 x_live, x_dead = xnet[xnet.Survived == 1], xnet[xnet.Survived == 0]
 x_nlive = int(len(x_live) * (x_test.Survived == 0).mean())     # living count set by deceased fraction of a random half
 xsub = pd.concat([x_live.iloc[:x_nlive], x_dead]).drop(columns="Survived")
+n_genes_matrix = xnet.shape[1] - 1                             # every gene appearing in the SV table
 x_var = [g for g in xsub.columns if xsub[g].any()]              # genes with variation: the pairs actually tested
 x_npairs = len(x_var) * (len(x_var) - 1) // 2
 def x_table(a, b):
@@ -188,6 +198,10 @@ tr["rho"] = tr.VAF / tr.Tumor_Sample_Barcode.map(mut.groupby("Tumor_Sample_Barco
 n_trunc = len(tr); vaf_med = tr.VAF.median(); frac_sub = (tr.rho < 0.5).mean()
 two_hit = tr.groupby("Tumor_Sample_Barcode").size().ge(2)
 n_two = s2p.reindex(two_hit[two_hit].index).nunique()
+# Biallelic evidence (Section 3.2) = two truncations in one sample OR a deep deletion. The two sets are disjoint.
+two_pat = set(s2p.reindex(two_hit[two_hit].index).dropna())
+n_biallelic = len(two_pat | D)
+assert not (two_pat & D) and n_biallelic == n_two + len(D) == 8
 assert (n_trunc, round(vaf_med, 2), n_two) == (57, 0.27, 5)
 assert (tr.Tumor_Sample_Barcode.map(cna.loc["NF1"]) == 0).all()  # no NF1 copy-number call at any truncation
 n_rho1 = int((tr.rho >= 0.999).sum())
@@ -227,6 +241,22 @@ hr_n = pp.hr.value_counts()
 hr_rate = pp.groupby("hr").nf1.mean()
 hr_frac_pos = hr_n["Positive"] / hr_n[["Positive", "Negative"]].sum()
 assert hr_rate["Negative"] > hr_rate["Positive"] and hr_frac_pos > 0.85
+# Receptor subtype, unpooled: the HR-negative excess is not evenly spread across its two subtypes.
+pp["her2"] = pat.reindex(pp.index)["OVERALL_HER2_STATUS_PATIENT"]
+SUB = {("Positive", "Negative"): "HR+/HER2−", ("Positive", "Positive"): "HR+/HER2+",
+       ("Negative", "Positive"): "HR−/HER2+", ("Negative", "Negative"): "Triple-negative"}
+pp["subtype"] = [SUB.get((h, e)) for h, e in zip(pp.hr, pp.her2)]
+sub_tab = pp.groupby("subtype").agg(n=("nf1", "size"), lof=("nf1", "sum"))
+sub_tab["rate"] = sub_tab.lof / sub_tab.n
+SUB_ORDER = ["HR+/HER2−", "HR+/HER2+", "HR−/HER2+", "Triple-negative"]
+sub_tab = sub_tab.loc[SUB_ORDER]
+assert sub_tab.n.sum() == N_P and list(sub_tab.lof) == [38, 7, 6, 8] and list(sub_tab.n) == [1365, 165, 58, 168]
+assert sub_tab.rate.idxmax() == "HR−/HER2+"       # the highest rate is HER2+, not triple-negative
+# How those 6 HR−/HER2+ calls were made, and whether they coincide with ERBB2 amplification
+erbb2_amp = to_pat(cna_samples("ERBB2", [2]))
+h2_lof = set(pp[(pp.subtype == "HR−/HER2+") & (pp.nf1 == 1)].index)
+h2_trunc, h2_sv, h2_amp = len(h2_lof & T), len(h2_lof & (V - T - D)), len(h2_lof & erbb2_amp)
+assert (h2_trunc, h2_sv, h2_amp) == (6, 0, 5)     # all six are truncating calls, none SV-derived
 
 def lo(formula, data, term):
     f = smf.logit(formula, data).fit(disp=0); ci = np.exp(f.conf_int().loc[term])
@@ -262,8 +292,13 @@ or_ppm = odds_ratio(t_ppm); ci_ppm = or_ppm.confidence_interval(0.95)
 p_ppm = fisher_exact(t_ppm)[1]
 st_ppm = StratifiedTable([pd.crosstab(s.ppm, s.nf1).reindex(index=[0, 1], columns=[0, 1], fill_value=0).values
                           for h, s in sub.groupby("hr") if h in ("Positive", "Negative")])
+st_ppm_p = st_ppm.test_null_odds().pvalue
 N_sub, nB, nA = len(sub), int(sub.ppm.sum()), int(sub.nf1.sum())
 assert (N_sub, int(t_ppm[1, 1])) == (1384, 2)
+# Every covered patient has a known HR status, so dropping the unknown stratum cannot change the estimate;
+# the CMH odds ratio is 0.85 (not the 0.89 carried in an earlier draft of the companion manuscript).
+assert sub.hr.isin(["Positive", "Negative"]).all()
+assert round(st_ppm.oddsratio_pooled, 2) == 0.85 and round(st_ppm_p, 2) == 0.83
 
 def power(theta, reps=2000):
     pB, p0 = nB / N_sub, nA / N_sub
@@ -306,7 +341,9 @@ cx_naive = PHReg(sv.OS_MONTHS.values, X, status=sv.event.values).fit()
 HR_naive = np.exp(cx_naive.params[0])
 n_tie = int(sv.entry.isin(set(sv.loc[sv.event == 1, 'OS_MONTHS'])).sum())
 HR_u_naive = np.exp(PHReg(sv.OS_MONTHS.values, X[:, :1], status=sv.event.values).fit().params[0])
-assert len(sv) == 1747 and round(HR_adj, 2) == 1.05
+n_death_lof = int(sv.loc[sv.nf1 == 1, "event"].sum())
+n_lof_sv = int(sv.nf1.sum())
+assert len(sv) == 1747 and round(HR_adj, 2) == 1.05 and (n_lof_sv, n_death_lof) == (59, 17)
 
 # ---- 1h. Orthogonal validation tables (written by additional_analysis/audit_orthogonal_tcga_depmap.ipynb)
 o_nf1, o_sig, o_pam, o_dep = orthogonal.load()
@@ -378,7 +415,7 @@ def ar(x1, y1, x2, y2):
 bx(1.1, 4.1, "Mutations\n(MAF)"); bx(1.1, 2.9, "Structural\nvariants"); bx(1.1, 1.7, "Discrete CNA\n+ segments"); bx(1.1, 0.5, "Clinical +\npanel matrix")
 bx(3.6, 2.9, "Event-level\nSV collapse", "#e3eefb", C1); bx(3.6, 1.7, "Panel-coverage\nmask", "#e3eefb", C1)
 bx(3.6, 4.1, "Variant class\n+ VAF / ρ", "#e3eefb", C1)
-bx(6.1, 2.9, "Patient-level\nmatrix Y, L, A_k", "#e3eefb", C1, w=2.1)
+bx(6.1, 2.9, "Patient-level\nmatrix $Y$, $L$, $A_k$", "#e3eefb", C1, w=2.1)
 bx(8.6, 4.1, "Exact tests,\nCMH, logistic", "#fde9df", C2); bx(8.6, 2.9, "Delayed-entry\nCox model", "#fde9df", C2)
 bx(8.6, 1.7, "Power by\nsimulation", "#fde9df", C2); bx(8.6, 0.5, "Independent\ntriangulation", "#fde9df", C2)
 for y in (4.1,): ar(2.1, y, 2.6, y)
@@ -544,8 +581,11 @@ story += [P("Event-level deduplication and panel-aware analysis of indirect RAS-
             f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}). "
             f"<b>Conclusions.</b> Applying established event-level and panel-aware practice reclassified {len(tier1_artifact)} of "
             f"{len(tier1)} headline co-occurrence signals as single rearrangements in this legacy-format cohort. The surviving biological hypothesis, that NF1-deficient breast cancers might respond to RAS(ON) "
-            f"inhibition, is plausible but untested; orthogonal transcriptomic and CRISPR data support it in Basal-like "
-            f"rather than HR+ disease. Code and outputs are fully reproducible.", "abs")]
+            f"inhibition, is partly addressed by existing preclinical work: RAS(ON) inhibition combined with CDK4/6 "
+            f"blockade reverses NF1-loss-driven resistance in engineered HR+ models [32]. What remains untested is the "
+            f"population this cohort actually contains, in which heterozygous truncations and SV-only calls outnumber "
+            f"confirmed biallelic loss, together with the Basal-like and HER2+ disease that orthogonal transcriptomic "
+            f"and CRISPR data implicate. Code and outputs are fully reproducible.", "abs")]
 
 # ---------------- 1. Introduction
 story += [P("1. Introduction", "h1"),
@@ -584,7 +624,7 @@ P(f"We used the public breast_msk_2018 study [10] from cBioPortal: {N_S:,} tumou
   f"Inputs were the mutation annotation file, the SV table ({n_records} records), the discrete copy-number matrix (values "
   f"−2, −1.5, 0, +2), hg19 segmented copy number, sample- and patient-level clinical tables, and the gene-panel matrix."),
 P("Let <i>S</i> be the set of samples, <i>P</i> the set of patients and π the sample-to-patient map. For a gene g and sample s, let "
-  "X<sub>sg</sub> ∈ {0, 1} indicate an alteration of a given class. Patient-level indicators are obtained by the maximum over "
+  "X<sub>sg</sub> be 1 if an alteration of a given class is present and 0 otherwise. Patient-level indicators are obtained by the maximum over "
   "a patient's samples:")]
 equation("collapse", 1)
 P_ = None
@@ -597,13 +637,17 @@ story += [P("2.1 The baseline exploratory screen", "h2"),
 P(f"The comparison throughout is against an earlier, naive screening workflow run on this same cohort in May 2026, whose "
   f"outputs this manuscript re-examines. It is summarised here so that the results in Section 4.1 can be read without "
   f"reference to it. That workflow used only the fusion table, building a patient × gene presence matrix over the "
-  f"{N_P:,} sequenced patients, in which a patient scores 1 for a gene if any of their samples carries a fusion record "
-  f"listing it. Patients were labelled by vital status. Features were the {len(x_feat)} genes fused in at least one living "
-  f"and one deceased patient. Analyses were then run not on the full cohort but on a {len(xsub)}-patient subset, formed by "
-  f"taking all {len(x_dead)} deceased patients together with the first {x_nlive} living patients in clinical-file order, "
-  f"a count fixed by the deceased fraction of one random half of the cohort. The subset is therefore neither random nor "
+  f"{N_P:,} sequenced patients and all {n_genes_matrix} genes named anywhere in the SV table, in which a patient scores 1 "
+  f"for a gene if any of their samples carries a fusion record listing it. Patients were labelled by vital status. Of "
+  f"those genes, the {len(x_feat)} fused in at least one living and one deceased patient were used as features for a "
+  f"random-forest classifier; the co-occurrence screen described next was not restricted to that feature set but ran "
+  f"across the whole matrix, which is why the two gene counts differ. Analyses were run not on the full cohort but on a "
+  f"{len(xsub)}-patient subset, formed by taking all {len(x_dead)} deceased patients together with the first "
+  f"{x_nlive} living patients in clinical-file order. The living count was not chosen as a round number or a target "
+  f"ratio: the code multiplies the {len(x_live):,} living patients by the deceased fraction of one seeded random half of "
+  f"the cohort and truncates, giving {x_nlive}. The subset is therefore neither random nor "
   f"class-balanced, and the living patients in it are those appearing earliest in the file."),
-P(f"Within that subset, every pair of the {len(x_var)} genes showing variation ({x_npairs:,} pairs) was tested for "
+P(f"Within that subset {len(x_var)} of those genes still vary, and every pair of them ({x_npairs:,} pairs) was tested for "
   f"co-occurrence by Pearson's chi-square test without continuity correction, with Cramér's V (Eq. 8) as the effect size "
   f"and Benjamini–Hochberg control of the false-discovery rate. Because fusions are rare, expected cell counts were far "
   f"below the usual minimum of five, so the leading pairs were re-tested with Fisher's exact test and ranked by V. Pairs "
@@ -764,7 +808,7 @@ P(f"The second dataset is the {OD['release']} release, from which the CRISPR scr
   f"{len(OD['genes'])} genes. Both layers were analysed in a separate notebook, which caches its downloads and writes the "
   f"result tables that this manuscript reads; no number in Section 4.8 or Table 2 is entered by hand."),
 P("3.10 Independent verification", "h2"),
-P("After the primary analysis, a separate review agent re-derived every number from raw files, re-ran key tests under "
+P("After the primary analysis, a separate AI review agent (see Use of AI tools) re-derived every number from raw files, re-ran key tests under "
   "alternative specifications (one sample per patient, panel and burden adjustment, broader comparators, zygosity), checked "
   "external claims against primary sources, and searched for supporting and contradicting precedent. Claims were retained only "
   "when they held from more than one direction. A second review of this manuscript checked each equation against the code "
@@ -784,8 +828,11 @@ P(f"The SV table contained {n_records} records describing {n_events} events, of 
   f"Across samples, {len(pairs_in_record)} of {len(pairs_all)} within-sample co-fusion gene pairs occurred inside a single "
   f"record, and {len(pairs_only_single)} ({frac_single:.1%}) had no support from any distinct record (Figure 2A). Of the "
   f"{len(tier1)} headline 'Tier-1' pairs of the baseline screen (Section 2.1), {len(tier1_artifact)} "
-  f"({', '.join(tier1_artifact)}) were single events in every supporting sample (Figure 2B), as were the two 'Tier-2' "
-  f"pairs examined here ({', '.join(tier2_art)}). "
+  f"({', '.join(tier1_artifact)}) were single events in every supporting sample (Figure 2B), as were two 'Tier-2' "
+  f"pairs ({', '.join(tier2_art)}). The three 'Tier-2' pairs that meet the Tier-1 support criterion (Section 2.1) behave "
+  f"differently: BRCA2–STK11 and EP300–PTEN each rest on one patient but on distinct records, while ERBB2–KMT2C never "
+  f"occurs in any single sample at all, its two fusions lying in two different samples of one patient and pairing only "
+  f"after the patient-level collapse of Eq. 1. "
   f"Every one of them rested on a single patient, and {n_other_from_top2} of the {len(tier1_other)} pairs supported by "
   f"distinct records came from just two highly rearranged samples. Distinct records therefore do not imply independent "
   f"events, and a minimum-support filter (for example, at least two patients) would have removed all {len(tier1)}."),
@@ -813,8 +860,10 @@ P(f"NF1-LoF was called in {len(L)} patients ({len(L)/N_P:.1%}): {len(T)} with tr
   f"deletion and {len(V - T - D)} by SVs alone (strict call: {len(L_strict)}). All {n_trunc} truncations lay in samples "
   f"without an NF1 copy-number call. The median VAF was {vaf_med:.2f}, {frac_sub:.0%} had ρ < 0.5 (Figure 3), and only "
   f"{n_two} patients carried two truncations in a sample. In {n_rho1} cases the NF1 truncation was itself the highest-VAF "
-  f"variant. Biallelic inactivation is therefore directly supported for a minority of calls, a limitation of panel data "
-  f"without allele-specific copy number.")]
+  f"variant. Taking the two criteria of Section 3.2 together, which are disjoint here because no truncation shares a "
+  f"sample with a deep deletion, biallelic inactivation is directly supported in {n_biallelic} of {len(L)} patients "
+  f"({n_two} by two truncations and {len(D)} by deep deletion). The remaining {len(L) - n_biallelic} rest on a single "
+  f"truncation or on an SV call alone, a limitation of panel data without allele-specific copy number.")]
 figure(f"{FIG}/fig3_vaf.png",
        "<b>Figure 3.</b> Allele fractions of NF1 truncating variants. (A) Absolute VAF. (B) VAF relative to the highest-VAF "
        "variant in the same sample (ρ, Eq. 4); values below 0.5 (dashed) suggest possible subclonality.")
@@ -841,6 +890,16 @@ P(f"Panel was strongly associated with sample type: {met_panel['IMPACT468']:.0%}
   f"tumours was stable (crude {f2(mo['TP53 in HR+, crude'][0])}; adjusted "
   f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}, 95% CI "
   f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][1])}–{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][2])})."),
+P(f"Because the cohort was assembled to study endocrine resistance it is {hr_frac_pos:.0%} HR+ "
+  f"({hr_n['Positive']:,} against {hr_n['Negative']} HR-negative patients), which concentrates its power in HR+ disease. "
+  f"NF1-LoF rates run the other way, and unevenly so across the four receptor subtypes: "
+  + "; ".join(f"{s} {int(r.lof)}/{int(r.n)} ({r.rate:.1%})" for s, r in sub_tab.iterrows()) + ". "
+  f"The highest rate is in HR−/HER2+ tumours rather than triple-negative ones, so the HR-negative excess is not simply "
+  f"a triple-negative signal: {h2_amp} of those {int(sub_tab.loc['HR−/HER2+', 'lof'])} patients are also "
+  f"ERBB2-amplified. All {h2_trunc} were called from truncating mutations and none from an SV record, so the complex "
+  f"17q rearrangements that produced the NF1–PPM1D artefact (Section 4.1) do not account for them; whether NF1 "
+  f"truncation and ERBB2 amplification are genuinely associated is not something {int(sub_tab.loc['HR−/HER2+', 'n'])} "
+  f"patients can settle."),
 P(f"Among {n_hrm} HR+ patients with a metastatic sample, {n_esr} had an ESR1 missense mutation and {n_nf1m} had NF1-LoF; "
   f"the overlap was 0 against an expectation of {E_esr:.2f} under independence (Eq. 7; Fisher p = {p_esr:.4f}; CMH test "
   f"stratified by TP53, p = {p_esr_tp53:.3f}). This reproduces, with a different NF1 definition, the exclusivity described for "
@@ -852,7 +911,7 @@ figure(f"{FIG}/fig5_forest.png",
 story += [P("4.6 NF1 × PPM1D after correction, and test power", "h2"),
 P(f"In the covered set, NF1-LoF and PPM1D gain (amplification or truncation) co-occurred in {int(t_ppm[1, 1])} patients "
   f"(conditional OR {or_ppm.statistic:.2f}, exact 95% CI {ci_ppm[0]:.2f}–{ci_ppm[1]:.2f}, Fisher p = {p_ppm:.2f}; CMH by HR "
-  f"status OR {st_ppm.oddsratio_pooled:.2f}). Power was {pw[2]:.0%} by simulation (Eq. 13) and {pw_exact[2]:.0%} exactly "
+  f"status OR {st_ppm.oddsratio_pooled:.2f}, p = {st_ppm_p:.2f}). Power was {pw[2]:.0%} by simulation (Eq. 13) and {pw_exact[2]:.0%} exactly "
   f"(Eq. 14) for θ = 2, and {pw[3]:.0%} and {pw_exact[3]:.0%} for θ = 3, reaching 80% only near "
   f"θ ≈ {next((t for t, p in zip(thetas, pw_exact) if p >= 0.8), '>6')} (Figure 6). "
   f"The data therefore provide no evidence for the proposed co-selection but cannot exclude a moderate effect.")]
@@ -862,8 +921,10 @@ figure(f"{FIG}/fig6_power.png",
        f"observed odds ratio.", width=5.2)
 
 story += [P("4.7 Survival", "h2"),
-P(f"In {len(sv):,} patients ({int(sv.event.sum())} deaths), NF1-LoF was not independently associated with overall survival "
-  f"(adjusted HR {HR_adj:.2f}, 95% CI {HR_ci[0]:.2f}–{HR_ci[1]:.2f}). The unadjusted delayed-entry estimate was "
+P(f"In {len(sv):,} patients ({int(sv.event.sum())} deaths, of which {n_death_lof} were among the {n_lof_sv} NF1-LoF "
+  f"patients), NF1-LoF was not independently associated with overall survival "
+  f"(adjusted HR {HR_adj:.2f}, 95% CI {HR_ci[0]:.2f}–{HR_ci[1]:.2f}); with {n_death_lof} events in the exposed group "
+  f"the estimate is imprecise, as the interval shows. The unadjusted delayed-entry estimate was "
   f"{HR_u:.2f} ({HR_uci[0]:.2f}–{HR_uci[1]:.2f}), against {HR_u_naive:.2f} without delayed entry; adjusted, the "
   f"corresponding values were {HR_adj:.2f} and {HR_naive:.2f}. These differences are small relative to the confidence "
   f"intervals, so in this cohort the delayed-entry correction did not materially change the NF1 estimate, although it "
@@ -878,7 +939,7 @@ table([["Claim", "Naive analysis", "After correction", "Correction applied"],
        ["TP53 in HR+", f"OR {f2(mo['TP53 in HR+, crude'][0])}", f"OR {f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}",
         "Full adjustment (robust)"],
        ["ESR1 exclusivity", f"0 vs {E_esr:.1f} expected", f"TP53-stratified p = {p_esr_tp53:.3f}", "Stratification (robust)"],
-       ["NF1 'loss'", f"{len(L)} patients", f"{n_two} with two hits; {frac_sub:.0%} of truncations ρ < 0.5", "Clonality proxy"]],
+       ["NF1 'loss'", f"{len(L)} patients", f"{n_biallelic} with biallelic evidence; {frac_sub:.0%} of truncations ρ < 0.5", "Clonality proxy"]],
       [1.45, 1.35, 2.2, 1.5],
       "<b>Table 1.</b> Effect of each corrective step on the headline claims.")
 
@@ -941,9 +1002,26 @@ P("The biological hypothesis survives in narrower form. Daraxonrasib might work 
   "the alterations acquired at progression on daraxonrasib in pancreatic cancer [19], NF1-selected trametinib had an objective "
   "response rate of 4.3% [20], and the RAS-wild-type subgroup of the pancreatic trial was too small to show clear benefit [7]. "
   "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21], any test in HR+ disease should "
-  "combine RAS(ON) inhibition with endocrine therapy. The appropriate next step is preclinical, in NF1-deficient models "
-  "stratified by biallelic versus heterozygous loss; the orthogonal evidence below puts triple-negative models ahead of "
-  "ER+ ones in that queue."),
+  "combine RAS(ON) inhibition with endocrine therapy."),
+P(f"Part of that test has since been run, which narrows what this cohort can still contribute. Lloyd et al. [32] "
+  f"knocked NF1 out of the HR+ lines MCF7 and T47D with CRISPR/Cas9 and studied a patient-derived organoid from an "
+  f"HR+/HER2− tumour progressing on a CDK4/6 inhibitor, carrying an NF1 S1420* truncating mutation. NF1 loss reduced "
+  f"sensitivity to CDK4/6 inhibition and induced both MAPK and PI3K signalling, the latter exacerbated by the CDK4/6 "
+  f"inhibitor itself; blockade of RAS or AKT, but not of MEK or ERK, reversed that resistance in both the lines and the "
+  f"organoid. So the proposition that RAS(ON) inhibition is worth testing in NF1-deficient HR+ breast cancer is no "
+  f"longer untested: it has preclinical support, in combination with CDK4/6 blockade rather than as monotherapy. What "
+  f"remains untested is most of what this cohort contains. Lloyd et al. used engineered knockouts and a defined "
+  f"truncating mutation, whereas only {n_biallelic} of our {len(L)} NF1-LoF patients have direct evidence of biallelic "
+  f"loss and a further {len(V - T - D)} rest on an SV call alone, whose functional consequence is undetermined; their cohort excluded "
+  f"triple-negative and HER2+ disease, which is where the orthogonal layers and the subtype rates of Section 4.5 point; "
+  f"and no prospective clinical trial has tested the combination in any of these groups."),
+P(f"Their mechanism also bears on a null result of ours. NF1 loss in luminal cells raised both MAPK and PI3K/AKT "
+  f"output, and MEK or ERK inhibition failed to reverse the resistance while AKT blockade succeeded, which implies the "
+  f"consequential signal in HR+ disease need not be the MAPK arm. Our TCGA signature reads only that arm: ten MAPK "
+  f"output genes, with no PI3K/AKT component. A flat result in LumA and LumB (Table 2) is therefore consistent with "
+  f"NF1 loss acting there through a pathway the signature does not measure, rather than with its having no effect. We "
+  f"did not test a PI3K/AKT signature, so this is an explanation the present data cannot distinguish from the "
+  f"alternative that luminal strata are simply too thin on NF1 events; it is stated as a hypothesis, not a finding."),
 P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, Table 2) qualify that hypothesis in two "
   "ways. The pattern of dependency across paralogs is the more encouraging of them: raised reliance on HRAS and NRAS "
   "while KRAS is untouched is what loss of a GAP acting on all three should produce, and it argues for a multi-selective "
@@ -952,18 +1030,23 @@ P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, 
   f"above, TP53 co-occurrence and ESR1 exclusivity, were drawn within HR+ tumours. That disagreement is weaker than it "
   f"looks, and largely an artefact of where we looked: the cohort was assembled to study endocrine resistance and is "
   f"{hr_frac_pos:.0%} HR+ ({hr_n['Positive']:,} against {hr_n['Negative']} HR-negative patients), so it supports "
-  f"subgroup analysis in HR+ disease and little elsewhere. The NF1-LoF rate runs the other way, "
-  f"{hr_rate['Negative']:.1%} of HR-negative against {hr_rate['Positive']:.1%} of HR+ patients, so on rates the panel "
-  f"cohort agrees with the orthogonal layers; the HR+ emphasis reflects the cohort's composition rather than a competing "
-  f"claim about where NF1 loss concentrates. What the orthogonal layers add is the step the panel data cannot reach, "
+  f"subgroup analysis in HR+ disease and little elsewhere, and the HR+ emphasis reflects that composition rather than a "
+  f"competing claim about where NF1 loss concentrates. The rates run the other way, though not in a manner that simply "
+  f"endorses the orthogonal layers either (Section 4.5): the highest NF1-LoF rate is in HR−/HER2+ tumours "
+  f"({sub_tab.loc['HR−/HER2+', 'rate']:.1%}), not in triple-negative ones "
+  f"({sub_tab.loc['Triple-negative', 'rate']:.1%}), and the triple-negative rate exceeds the HR+/HER2− rate "
+  f"({sub_tab.loc['HR+/HER2−', 'rate']:.1%}) by little. Pooling the two HR-negative subtypes would overstate the "
+  f"agreement. What the orthogonal layers add is the step the panel data cannot reach, "
   f"that in Basal-like tumours the loss visibly raises pathway output. Whether HR+ tumours hold that output down through "
-  f"other routes, or the luminal strata are simply too thin on NF1 events to show a shift, is testable and untested. The "
-  f"endocrine-combination argument above therefore applies to an HR+ arm that this evidence makes the weaker of the two "
-  f"to take forward. Neither layer is large enough to settle the question alone.", "body"),
+  f"other routes, carry that output on the PI3K/AKT arm our signature does not measure [32], or simply hold too few NF1 "
+  f"events in the luminal strata to show a shift, is testable and untested. Neither layer is large enough to settle the "
+  f"question alone.", "body"),
 P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and zygosity is inferred from a "
   "purity-free descriptor. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
   "was found and handled, but differently annotated records of one event would escape collapse. The burden covariate is a count on panels of different size, partly absorbed by the panel fixed "
-  "effects. No treatment history is available, so endocrine resistance is inferred. The comparison literature derives from "
+  "effects. No treatment history is available, so endocrine resistance is inferred and we cannot identify the "
+  "post-CDK4/6-inhibitor setting in which the preclinical evidence [32] applies. Receptor subtype is taken from the "
+  "patient-level clinical review, and the HER2+ subgroups are small. The comparison literature derives from "
   "the same cohort. No drug-response data were analysed.")]
 
 story += [P("Data and code availability", "h1"),
@@ -1011,6 +1094,7 @@ refs = [
  "Benjamini Y, Hochberg Y. Controlling the false discovery rate: a practical and powerful approach to multiple testing. <i>J R Stat Soc B</i>. 1995;57:289–300.",
  "Dempster JM, Boyle I, Vazquez F, et al. Chronos: a cell population dynamics model of CRISPR experiments that improves inference of gene fitness effects. <i>Genome Biol</i>. 2021;22:343.",
  "Pedregosa F, et al. Scikit-learn: machine learning in Python. <i>J Mach Learn Res</i>. 2011;12:2825–2830.",
+ "Lloyd MR, Chica-Parrado R, Weipert CM, et al. A bedside-to-bench translational analysis of NF1 alterations and CDK4/6 inhibitor resistance in hormone receptor-positive metastatic breast cancer. <i>eBioMedicine</i>. 2025;118:105828. doi:10.1016/j.ebiom.2025.105828.",
 ]
 story.append(P("References", "h1"))
 for i, r in enumerate(refs, 1):
