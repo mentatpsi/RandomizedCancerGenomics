@@ -257,6 +257,15 @@ erbb2_amp = to_pat(cna_samples("ERBB2", [2]))
 h2_lof = set(pp[(pp.subtype == "HR−/HER2+") & (pp.nf1 == 1)].index)
 h2_trunc, h2_sv, h2_amp = len(h2_lof & T), len(h2_lof & (V - T - D)), len(h2_lof & erbb2_amp)
 assert (h2_trunc, h2_sv, h2_amp) == (6, 0, 5)     # all six are truncating calls, none SV-derived
+# Trial-eligible population sizing: the subgroup an NF1-selected HR+ study would actually have to enrol from.
+elig = pp[(pp.subtype == "HR+/HER2−") & (pp.nf1 == 1) & (pp.met == 1)]
+n_elig, f_elig = len(elig), len(elig) / N_P
+assert n_elig == 25                               # 1.4% of the cohort
+# NF1-LoF rate by subtype x sampling, for Figure 6. Cells below MIN_CELL are too small to plot honestly.
+MIN_CELL = 20
+sub_met = pp[pp.subtype.notna()].groupby(["subtype", "met"]).agg(n=("nf1", "size"), lof=("nf1", "sum"))
+sub_met["rate"] = sub_met.lof / sub_met.n
+assert sub_met.n.sum() == N_P and int(sub_met.lof.sum()) == len(L)
 
 def lo(formula, data, term):
     f = smf.logit(formula, data).fit(disp=0); ci = np.exp(f.conf_int().loc[term])
@@ -493,6 +502,20 @@ ax.axvline(or_ppm.statistic, color=C2, lw=1, ls=":")
 ax.text(or_ppm.statistic + 0.04, 0.08, f"observed OR {or_ppm.statistic:.2f}", rotation=90, fontsize=7.8, color=C2, va="bottom")
 ax.set_xlabel(r"True odds ratio $\theta$"); ax.set_ylabel("Power (Fisher, α = 0.05)"); ax.set_ylim(0, 1.02)
 fig.tight_layout(); fig.savefig(f"{FIG}/fig6_power.png"); plt.close(fig)
+
+# Fig 7 file — rendered as Figure 6 in the text (it precedes the power curve, which is Figure 7)
+fig, ax = plt.subplots(figsize=(6.2, 2.6))
+x = np.arange(len(SUB_ORDER)); w = 0.36
+for off, met, col, lab in [(-w/2, 0, C1L, "Primary only"), (w/2, 1, C1, "Any metastatic sample")]:
+    rows = [sub_met.loc[(s, met)] for s in SUB_ORDER]
+    bars = ax.bar(x + off, [100 * r.rate for r in rows], w, color=col, edgecolor="white", label=lab)
+    for b, r in zip(bars, rows):
+        ax.text(b.get_x() + b.get_width()/2, b.get_height() + 0.35,
+                f"{int(r.lof)}/{int(r.n)}", ha="center", fontsize=7, color=INK2)
+ax.set_xticks(x, SUB_ORDER, fontsize=8); ax.set_ylim(0, 17)
+ax.set_ylabel("NF1-LoF (% of patients)"); ax.grid(axis="x", visible=False)
+ax.legend(frameon=False, fontsize=7.8, loc="upper left")
+fig.tight_layout(); fig.savefig(f"{FIG}/fig7_subtype.png"); plt.close(fig)
 
 # =============================================================================================
 # 3. Document
@@ -908,15 +931,26 @@ figure(f"{FIG}/fig5_forest.png",
        "<b>Figure 5.</b> Logistic-regression odds ratios for NF1-LoF. The metastatic association (blue) attenuates towards the "
        "null after adjustment for panel and mutation burden; the TP53 association within HR+ tumours (orange) is robust.")
 
+story += [P(f"Figure 6 shows both effects together. The subtype ordering is not an artefact of sampling: the metastatic bar exceeds "
+  f"the primary-only bar in every subtype, and the HR−/HER2+ peak is the one subtype where that gap is wide "
+  f"({sub_met.loc[('HR−/HER2+', 1), 'rate']:.1%} against {sub_met.loc[('HR−/HER2+', 0), 'rate']:.1%}), on "
+  f"{int(sub_met.loc[('HR−/HER2+', 1), 'n'])} and {int(sub_met.loc[('HR−/HER2+', 0), 'n'])} patients respectively. "
+  f"These are unadjusted rates, so the panel and burden effects quantified above are still present in them.")]
+figure(f"{FIG}/fig7_subtype.png",
+       f"<b>Figure 6.</b> NF1-LoF by receptor subtype and whether any sequenced sample was a metastasis, unadjusted. Labels "
+       f"give altered/total patients. Every subtype is small once split by sampling; the HR−/HER2+ groups especially so "
+       f"(n = {int(sub_met.loc[('HR−/HER2+', 0), 'n'])} and {int(sub_met.loc[('HR−/HER2+', 1), 'n'])}), and no difference "
+       f"here is adjusted for the design effects of Figure 5.", width=6.2)
+
 story += [P("4.6 NF1 × PPM1D after correction, and test power", "h2"),
 P(f"In the covered set, NF1-LoF and PPM1D gain (amplification or truncation) co-occurred in {int(t_ppm[1, 1])} patients "
   f"(conditional OR {or_ppm.statistic:.2f}, exact 95% CI {ci_ppm[0]:.2f}–{ci_ppm[1]:.2f}, Fisher p = {p_ppm:.2f}; CMH by HR "
   f"status OR {st_ppm.oddsratio_pooled:.2f}, p = {st_ppm_p:.2f}). Power was {pw[2]:.0%} by simulation (Eq. 13) and {pw_exact[2]:.0%} exactly "
   f"(Eq. 14) for θ = 2, and {pw[3]:.0%} and {pw_exact[3]:.0%} for θ = 3, reaching 80% only near "
-  f"θ ≈ {next((t for t, p in zip(thetas, pw_exact) if p >= 0.8), '>6')} (Figure 6). "
+  f"θ ≈ {next((t for t, p in zip(thetas, pw_exact) if p >= 0.8), '>6')} (Figure 7). "
   f"The data therefore provide no evidence for the proposed co-selection but cannot exclude a moderate effect.")]
 figure(f"{FIG}/fig6_power.png",
-       f"<b>Figure 6.</b> Power of the two-sided Fisher test for NF1-LoF × PPM1D gain at the observed cohort size: simulated "
+       f"<b>Figure 7.</b> Power of the two-sided Fisher test for NF1-LoF × PPM1D gain at the observed cohort size: simulated "
        f"with Bernoulli margins (K = 2,000 replicates per θ; seed {SEED}) and exact at fixed margins. The dotted line marks the "
        f"observed odds ratio.", width=5.2)
 
@@ -998,10 +1032,15 @@ P("The biological hypothesis survives in narrower form. Daraxonrasib might work 
   "targets the same switch NF1 normally controls, and it inhibits that switch whether or not it is mutated. NF1-LoF is the most "
   "common alteration at the RAS node itself in this cohort, is invisible to RAS-mutation eligibility rules, and co-occurs with "
   "TP53 and avoids ESR1 in HR+ disease, the pattern of endocrine-resistant tumours. The external evidence is mixed. "
-  "The related compound RMC-7977 was active in NF1-associated tumour models [18]. Against that, NF1 truncations were among "
-  "the alterations acquired at progression on daraxonrasib in pancreatic cancer [19], NF1-selected trametinib had an objective "
-  "response rate of 4.3% [20], and the RAS-wild-type subgroup of the pancreatic trial was too small to show clear benefit [7]. "
-  "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21], any test in HR+ disease should "
+  "The related compound RMC-7977 was active in NF1-associated tumour models [18], and NF1-null tumours depend on the "
+  "upstream RAS nucleotide cycling that a RAS(ON) agent acts on [36]. Against that, NF1 truncations were among "
+  "the alterations acquired at progression on daraxonrasib in pancreatic cancer [19], so NF1 loss can be a route of escape "
+  "rather than of sensitivity; NF1-selected trametinib had an objective response rate of 4.3% in NCI-MATCH arm S1 [20], so "
+  "selecting on NF1 alone has already performed poorly for downstream MAPK inhibition; and although the FDA label is not "
+  "restricted by genotype [8], more than 90% of RASolute 302 patients carried RAS G12 mutations, leaving the RAS-wild-type "
+  "subgroup too small to show clear benefit [7] and the ESMO guideline update recommending the drug for G12-mutant disease "
+  "only [33]. The evidence in RAS-wild-type tumours is weak because it is sparse, not because a large trial was negative. "
+  "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21, 34], any test in HR+ disease should "
   "combine RAS(ON) inhibition with endocrine therapy."),
 P(f"Part of that test has since been run, which narrows what this cohort can still contribute. Lloyd et al. [32] "
   f"knocked NF1 out of the HR+ lines MCF7 and T47D with CRISPR/Cas9 and studied a patient-derived organoid from an "
@@ -1022,6 +1061,15 @@ P(f"Their mechanism also bears on a null result of ours. NF1 loss in luminal cel
   f"NF1 loss acting there through a pathway the signature does not measure, rather than with its having no effect. We "
   f"did not test a PI3K/AKT signature, so this is an explanation the present data cannot distinguish from the "
   f"alternative that luminal strata are simply too thin on NF1 events; it is stated as a hypothesis, not a finding."),
+P(f"<b>Feasibility.</b> Whatever the biology, a trial has to enrol. The subgroup this cohort most supports — HR+/HER2−, "
+  f"NF1-LoF, with a metastatic sample — is {n_elig} patients, {f_elig:.1%} of {N_P:,}. That is the scale of the problem "
+  f"rather than an estimate of accrual, since these are sequenced patients at one centre over years, but the direction is "
+  f"corroborated: ComboMATCH EAY191-N2, which randomised NF1-altered HR+ metastatic breast cancer to fulvestrant with or "
+  f"without binimetinib, was terminated for slow accrual [35]. An NF1-selected breast trial has therefore already failed to "
+  f"fill once. This argues for the preclinical step before the clinical one — testing RAS(ON) inhibition with endocrine "
+  f"therapy and CDK4/6 blockade in NF1-deficient models, comparing biallelic with heterozygous loss, since zygosity is the "
+  f"axis this cohort cannot resolve and the one Section 4.3 shows is mostly unknown — and, if a trial follows, for a "
+  f"basket design across receptor subtypes or one nested in an existing platform rather than a standalone NF1-selected study."),
 P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, Table 2) qualify that hypothesis in two "
   "ways. The pattern of dependency across paralogs is the more encouraging of them: raised reliance on HRAS and NRAS "
   "while KRAS is untouched is what loss of a GAP acting on all three should produce, and it argues for a multi-selective "
@@ -1054,13 +1102,20 @@ P("All input data are public (cBioPortal, breast_msk_2018). The analysis noteboo
   "Daraxonrasib.ipynb</i>), its independent reviews, the official panel gene lists (<i>misc_data/</i>), and the script "
   "that regenerates every number, figure and equation in this "
   "manuscript (<i>preprint/build_compbio.py</i>) are at https://github.com/mentatpsi/RandomizedCancerGenomics. "
+  "That script also emits a two-page plain-language summary for clinical readers "
+  "(<i>NF1_RAS_Clinical_Summary.pdf</i>) from the same computed values, so the two documents cannot diverge. "
   + orthogonal.availability_text(), "left"),
 P("Use of AI tools", "h1"),
 P("Analysis code, figures and manuscript text were drafted with Claude (Anthropic), an AI assistant, under the author's "
   "direction. A separate AI review agent independently re-derived the results, tested robustness and checked sources. The author "
   "verified key results and takes full responsibility for the content."),
 P("Competing interests and funding", "h1"),
-P("None declared. This manuscript presents methods and a research hypothesis; it is not medical advice.")]
+P("None declared. This manuscript presents methods and a research hypothesis; it is not medical advice."),
+P("Acknowledgements", "h1"),
+P("This work began as a data-science project in the Boston University CS 677 course, whose exploratory screen (Section 2.1) "
+  "raised the hypothesis reanalysed here. The author thanks the patients and investigators who contributed to the "
+  "MSK-IMPACT cohort, and cBioPortal, the TCGA Research Network and the Broad Institute DepMap project for making the data "
+  "public.")]
 
 refs = [
  "Cheng DT, et al. Memorial Sloan Kettering-Integrated Mutation Profiling of Actionable Cancer Targets (MSK-IMPACT). <i>J Mol Diagn</i>. 2015;17:251–264.",
@@ -1095,6 +1150,10 @@ refs = [
  "Dempster JM, Boyle I, Vazquez F, et al. Chronos: a cell population dynamics model of CRISPR experiments that improves inference of gene fitness effects. <i>Genome Biol</i>. 2021;22:343.",
  "Pedregosa F, et al. Scikit-learn: machine learning in Python. <i>J Mach Learn Res</i>. 2011;12:2825–2830.",
  "Lloyd MR, Chica-Parrado R, Weipert CM, et al. A bedside-to-bench translational analysis of NF1 alterations and CDK4/6 inhibitor resistance in hormone receptor-positive metastatic breast cancer. <i>eBioMedicine</i>. 2025;118:105828. doi:10.1016/j.ebiom.2025.105828.",
+ "ESMO Guidelines Committee. ESMO Guidelines Express Update: daraxonrasib in metastatic pancreatic ductal adenocarcinoma (2026); and RASolute 302 genotype subgroup analysis, ESMO Congress 2026.",
+ "Pearson A, et al. Inactivating NF1 mutations are enriched in advanced breast cancer and contribute to endocrine therapy resistance. <i>Clin Cancer Res</i>. 2020;26:608–622.",
+ "ComboMATCH EAY191-N2: fulvestrant with or without binimetinib in NF1-altered HR+ metastatic breast cancer. ClinicalTrials.gov NCT05554354 (terminated for slow accrual, 2025).",
+ "Nichols RJ, et al. RAS nucleotide cycling underlies the SHP2 phosphatase dependence of mutant BRAF-, NF1- and RAS-driven cancers. <i>Nat Cell Biol</i>. 2018;20:1064–1073.",
 ]
 story.append(P("References", "h1"))
 for i, r in enumerate(refs, 1):
@@ -1112,3 +1171,90 @@ doc.addPageTemplates([PageTemplate(id="p", frames=[Frame(doc.leftMargin, doc.bot
 doc.build(story)
 print("wrote", OUT)
 print("power:", dict(zip(thetas, pw)))
+
+
+# =============================================================================================
+# 4. Clinician-facing summary (same computed variables as the manuscript above, so the two
+#    documents cannot disagree: every number here is the object the assertions already guard)
+# =============================================================================================
+OUT2 = os.path.join(HERE, "NF1_RAS_Clinical_Summary.pdf")
+CS = {k: v for k, v in S.items()}
+CS["sumbody"] = ParagraphStyle("sb", parent=base, fontSize=11, leading=15, alignment=TA_LEFT, spaceAfter=8)
+CS["lead"] = ParagraphStyle("ld", parent=CS["sumbody"], fontSize=11.5, leading=16, spaceAfter=10)
+CS["warn"] = ParagraphStyle("wn", parent=base, fontName="TNR-BI", fontSize=10, leading=13, alignment=TA_LEFT,
+                            leftIndent=10, rightIndent=10, spaceBefore=4, spaceAfter=10)
+Q = lambda t, s="sumbody": Paragraph(t, CS[s])
+
+pct = lambda x: f"{x:.1%}"
+s2 = []
+s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]),
+       Paragraph("Shay Maor, Independent Researcher", CS["auth"]),
+       Paragraph("A plain-language summary of a computational preprint, for clinical readers", CS["aff"]),
+       Q(f"<b>This is a hypothesis-generating reanalysis of public sequencing data. It reports no patient outcomes on "
+         f"any drug and is not medical advice. Nothing here supports treating a patient with daraxonrasib or any other "
+         f"RAS(ON) inhibitor outside a trial.</b>", "warn"),
+       Q(f"<b>The question.</b> Daraxonrasib inhibits RAS in its active GTP-bound state, whether or not RAS is mutated. "
+         f"NF1 encodes the protein that switches RAS off, so NF1-deficient tumours may have active wild-type RAS — yet "
+         f"they would be screened out of any trial that requires a RAS mutation. We asked how large and how well defined "
+         f"that group is in breast cancer.", "lead"),
+       Q(f"<b>What the data show.</b> In {N_P:,} patients sequenced on MSK-IMPACT, {len(L)} ({pct(len(L)/N_P)}) had an "
+         f"NF1 loss-of-function alteration, against {len(A1)} ({pct(len(A1)/N_P)}) with a canonical RAS hotspot "
+         f"mutation. No patient had both. NF1 loss is therefore the more common event at the RAS node in this cohort, "
+         f"and it is invisible to RAS-mutation eligibility criteria."),
+       Q(f"Within hormone-receptor-positive disease, NF1 loss travelled with <i>TP53</i> mutation (adjusted odds ratio "
+         f"{mo['TP53 in HR+ | met, panel, burden, lobular'][0]:.2f}) and was absent from the {n_esr} patients with an "
+         f"<i>ESR1</i> missense mutation among {n_hrm} HR+ patients with a metastatic sample — the profile of "
+         f"endocrine-resistant disease. NF1 loss was not independently associated with overall survival "
+         f"(adjusted HR {HR_adj:.2f}, 95% CI {HR_ci[0]:.2f}–{HR_ci[1]:.2f}, on {n_death_lof} deaths among "
+         f"{n_lof_sv} carriers, so this is underpowered rather than reassuring)."),
+       Q(f"Rates by receptor subtype were " + "; ".join(
+            f"{s_} {pct(r.rate)}" for s_, r in sub_tab.iterrows()) +
+         f". The highest rate is in HR−/HER2+ tumours, on only {int(sub_tab.loc['HR−/HER2+', 'n'])} patients, so it "
+         f"should not be read as a finding. Outside this cohort, TCGA transcriptomes and DepMap CRISPR screens both "
+         f"point instead towards Basal-like / triple-negative disease, where NF1-deficient tumours show raised RAS/MAPK "
+         f"output and NF1-deficient cell lines depend more on <i>HRAS</i> and <i>NRAS</i> — but not <i>KRAS</i>, which "
+         f"argues for a multi-selective rather than KRAS-selective agent. Those analyses rest on "
+         f"{int(o_basal.n_lof)} tumours and {OD['n_nf1_deficient']} cell lines respectively."),
+       Q(f"<b>What is already established, and by whom.</b> This is no longer an untested idea in HR+ disease. Lloyd et "
+         f"al. (<i>eBioMedicine</i> 2025) knocked NF1 out of MCF7 and T47D cells and studied an NF1-mutant HR+/HER2− "
+         f"organoid taken after progression on a CDK4/6 inhibitor. NF1 loss drove both MAPK and PI3K signalling and "
+         f"reduced CDK4/6-inhibitor sensitivity; blocking RAS or AKT reversed it, while blocking MEK or ERK did not. "
+         f"The implication is that RAS(ON) inhibition belongs in combination — with endocrine therapy and CDK4/6 "
+         f"blockade — not as monotherapy."),
+       Q(f"The cautions are equally concrete. Selecting on NF1 alone has already disappointed: NF1-selected trametinib "
+         f"produced a 4.3% response rate in NCI-MATCH. NF1 truncations have appeared as acquired resistance on "
+         f"daraxonrasib in pancreatic cancer, so NF1 loss may be an escape route as well as a vulnerability. More than "
+         f"90% of patients in the registrational pancreatic trial carried RAS G12 mutations, so the RAS-wild-type "
+         f"evidence is sparse rather than negative, and ESMO's update recommends the drug for G12-mutant disease only."),
+       Q(f"<b>Why this is hard to run.</b> The subgroup this cohort most supports — HR+/HER2−, NF1-deficient, with "
+         f"metastatic disease — is {n_elig} patients, {pct(f_elig)} of the cohort. ComboMATCH EAY191-N2, which "
+         f"randomised NF1-altered HR+ metastatic breast cancer to fulvestrant ± binimetinib, closed for slow accrual. "
+         f"An NF1-selected breast trial has already failed to fill once."),
+       Q(f"<b>What this does not show.</b> We analysed no drug-response data, so nothing here speaks to efficacy. "
+         f"Panel sequencing cannot see non-genetic NF1 silencing, and it rarely resolves zygosity: only {n_biallelic} "
+         f"of the {len(L)} carriers have direct evidence that both copies are lost, and {len(V - T - D)} rest on a "
+         f"structural-variant call whose functional consequence is undetermined. Whether a single heterozygous "
+         f"truncation behaves like the engineered knockouts used in the preclinical work is unknown, and it is the question "
+         f"that matters most for selecting patients. Treatment history is unavailable, so endocrine resistance is "
+         f"inferred rather than observed."),
+       Q(f"<b>Bottom line.</b> NF1 loss defines a small, RAS-mutation-negative breast cancer population with a coherent "
+         f"biological rationale for RAS(ON) inhibition and genuine preclinical support in HR+ disease, in combination "
+         f"rather than alone. It remains a hypothesis to test, not a treatment option, and the useful next step is "
+         f"preclinical: comparing biallelic with heterozygous NF1 loss in models, which is the distinction this kind of "
+         f"data cannot make."),
+       Q(f"<b>Full methods and results.</b> Event-level deduplication and panel-aware analysis of indirect RAS-pathway "
+         f"activation in targeted tumour sequencing. Code and data: "
+         f"https://github.com/mentatpsi/RandomizedCancerGenomics. {orthogonal.availability_text()}", "cap")]
+
+def footer2(c, d_):
+    c.saveState(); c.setFont("TNR-I", 8.5); c.setFillColorRGB(.3, .3, .3)
+    c.drawString(inch, 0.62 * inch, "Summary of a preprint, not peer reviewed. Not medical advice.")
+    c.drawRightString(letter[0] - inch, 0.62 * inch, str(d_.page)); c.restoreState()
+
+doc2 = BaseDocTemplate(OUT2, pagesize=letter, leftMargin=inch, rightMargin=inch, topMargin=0.9 * inch,
+                       bottomMargin=0.9 * inch, title="NF1 loss in breast cancer and RAS(ON) inhibition: clinical summary",
+                       author="Shay Maor")
+doc2.addPageTemplates([PageTemplate(id="p", frames=[Frame(doc2.leftMargin, doc2.bottomMargin, doc2.width, doc2.height, id="f")],
+                                    onPage=footer2)])
+doc2.build(s2)
+print("wrote", OUT2)

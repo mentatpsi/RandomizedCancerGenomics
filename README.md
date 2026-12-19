@@ -54,9 +54,13 @@ The notebook downloads everything it needs on first run: cBioPortal data through
 cd additional_analysis
 pip install -r requirements.txt
 jupyter nbconvert --to notebook --execute --inplace audit_orthogonal_tcga_depmap.ipynb
-cd ../preprint && python build_preprint.py && python build_compbio.py
+cd ../preprint && python build_compbio.py
 ```
 
-The notebook exports its result tables to `results/orthogonal_*.csv`, and both preprint build scripts read them, so re-running the notebook and then the build scripts keeps the manuscripts in sync.
+The notebook exports its result tables to `results/orthogonal_*.csv`, which `preprint/build_compbio.py` reads, so re-running the notebook and then the build script keeps the manuscript in sync.
+
+`preprint/build_compbio.py` produces two PDFs from one set of computed values: the full manuscript (`NF1_RAS_Computational_Methods_Preprint.pdf`) and a two-page plain-language summary for clinical readers (`NF1_RAS_Clinical_Summary.pdf`). Because both are generated from the same variables, guarded by the same build-time assertions, they cannot report different numbers.
+
+`preprint/archive/` holds the earlier standalone biology preprint and its build script, superseded in v6 when its content was folded into the main manuscript. It is kept for provenance and is no longer built or maintained.
 
 Archived on Zenodo (concept DOI, all versions): https://doi.org/10.5281/zenodo.24753412
