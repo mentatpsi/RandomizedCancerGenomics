@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "..", "results")
 NOTEBOOK = "additional_analysis/audit_orthogonal_tcga_depmap.ipynb"
 ZENODO_DOI = "10.5281/zenodo.24753412"   # concept DOI: always resolves to the latest version
-ZENODO_VERSION = "v4"
+ZENODO_VERSION = "v5"
 
 
 def _load():
