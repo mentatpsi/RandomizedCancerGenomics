@@ -1,0 +1,104 @@
+{
+  "tcga": {
+    "study_id": "brca_tcga_pan_can_atlas_2018",
+    "n_total": 1082,
+    "n_ras_hotspot_excluded": 8,
+    "n_analysed": 1074,
+    "n_nf1_deficient": 31,
+    "n_nf1_lof_mut": 26,
+    "n_nf1_homdel": 6,
+    "n_nf1_lof_mut_and_homdel": 1,
+    "n_nf1_wt": 1043,
+    "ras_hotspots": [
+      "G12",
+      "G13",
+      "Q61",
+      "A146"
+    ],
+    "nf1_lof_mutation_types": [
+      "Frame_Shift_Del",
+      "Frame_Shift_Ins",
+      "Nonsense_Mutation",
+      "Nonstop_Mutation",
+      "Splice_Region",
+      "Splice_Site",
+      "Translation_Start_Site"
+    ],
+    "signature_genes": [
+      "SPRY2",
+      "SPRY4",
+      "ETV4",
+      "ETV5",
+      "DUSP4",
+      "DUSP6",
+      "CCND1",
+      "EPHA2",
+      "PHLDA1",
+      "IER3"
+    ],
+    "pam50_tested": [
+      "Basal",
+      "Her2",
+      "LumA",
+      "LumB"
+    ],
+    "pam50_untested": [
+      "Normal",
+      "Unknown"
+    ]
+  },
+  "depmap": {
+    "release": "DepMap 24Q4 Public",
+    "figshare_article": 27993248,
+    "metric": "CRISPRGeneDependency",
+    "nf1_cn_threshold": 0.45,
+    "genes": [
+      "KRAS",
+      "NRAS",
+      "HRAS",
+      "RAF1",
+      "BRAF",
+      "MAP2K1",
+      "MAP2K2"
+    ],
+    "n_breast_with_crispr": 53,
+    "n_ras_hotspot_excluded": 5,
+    "n_analysed": 48,
+    "n_nf1_deficient": 4,
+    "n_nf1_wt": 44,
+    "nf1_deficient_lines": [
+      {
+        "ModelID": "ACH-000621",
+        "CellLineName": "MDA-MB-157",
+        "OncotreeSubtype": "Breast Invasive Ductal Carcinoma",
+        "ModelSubtypeFeatures": "basal_B TNBC",
+        "nf1_truncating_mutation": true,
+        "nf1_cn_loss": false
+      },
+      {
+        "ModelID": "ACH-000624",
+        "CellLineName": "HCC1806",
+        "OncotreeSubtype": "Breast Ductal Carcinoma In Situ",
+        "ModelSubtypeFeatures": "basal_A TNBC",
+        "nf1_truncating_mutation": false,
+        "nf1_cn_loss": true
+      },
+      {
+        "ModelID": "ACH-000725",
+        "CellLineName": "HCC202",
+        "OncotreeSubtype": "Breast Ductal Carcinoma In Situ",
+        "ModelSubtypeFeatures": "HER2+",
+        "nf1_truncating_mutation": true,
+        "nf1_cn_loss": false
+      },
+      {
+        "ModelID": "ACH-001390",
+        "CellLineName": "SUM-149PT",
+        "OncotreeSubtype": "Breast Invasive Ductal Carcinoma",
+        "ModelSubtypeFeatures": "basal_B TNBC",
+        "nf1_truncating_mutation": true,
+        "nf1_cn_loss": false
+      }
+    ]
+  }
+}
