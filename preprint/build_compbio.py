@@ -125,10 +125,22 @@ def cramers_v(t):
     (n11, n12), (n21, n22) = t
     den = (n11 + n12) * (n21 + n22) * (n11 + n21) * (n12 + n22)
     return abs(n11 * n22 - n12 * n21) / np.sqrt(den) if den else 0.0
+# The 'Tier-2' pairs named in the exploratory notebook's secondary table, in its own V groupings
+tier2_named = [("BRCA2", "AXL"), ("AKAP8", "NOTCH3"), ("NOTCH2", "NOTCH1"), ("PDE1C", "IDH2"), ("ETV6", "FGFR1"),
+               ("ACTN4", "MYC"), ("MYC", "AKT2"), ("NF1", "TIMP2"), ("ZFP64", "RAD51C"), ("BRCA2", "STK11"),
+               ("ERBB2", "KMT2C"), ("EP300", "PTEN")]
 x_tier1 = {(a, b): x_table(a, b) for a, b in tier1}
-x_tier2 = {(a, b): x_table(a, b) for a, b in [("NF1", "TIMP2"), ("ZFP64", "RAD51C")]}
+x_tier2 = {(a, b): x_table(a, b) for a, b in tier2_named}
 V1 = sorted({round(cramers_v(t), 2) for t in x_tier1.values()})
 V2 = sorted({round(cramers_v(t), 2) for t in x_tier2.values()})
+# "Support" in the baseline's prose: how many patients carry each partner gene (the table margins),
+# not how many carry both (n11, which is 1 throughout). Both readings are checked here.
+min_carriers = lambda t: min(t[1].sum(), t[:, 1].sum())
+sup1 = {k: min_carriers(t) for k, t in x_tier1.items()}
+sup2 = {k: min_carriers(t) for k, t in x_tier2.items()}
+n_t2_also_supported = sum(v >= 2 for v in sup2.values())
+assert min(sup1.values()) >= 2                                 # all 8 meet the stated >=2-patient criterion
+assert min(V2) > max(V1) and n_t2_also_supported == 3          # the lists part cleanly by V, not by support
 XM = xsub[x_var].values
 def x_pair_table(i, j):
     u, v = XM[:, i], XM[:, j]
@@ -136,7 +148,7 @@ def x_pair_table(i, j):
 x_v_alias = sum(cramers_v(x_pair_table(i, j)) > 0.999 for i, j in combinations(range(len(x_var)), 2))
 assert (len(xsub), len(x_dead), x_nlive, len(x_feat), len(x_var), x_npairs) == (674, 382, 292, 48, 146, 10585)
 assert all(t[1, 1] == 1 for t in x_tier1.values())             # every 'Tier-1' pair had a single co-carrier
-assert V1 == [0.35, 0.41] and V2 == [0.58] and x_v_alias == 83
+assert V1 == [0.35, 0.41] and V2 == [0.5, 0.58, 0.71] and x_v_alias == 83
 p_pten_rb1 = fisher_exact(x_tier1[("PTEN", "RB1")])[1]
 p_tier1_max = max(fisher_exact(t)[1] for t in x_tier1.values())
 assert round(p_pten_rb1, 3) == 0.012 and p_pten_rb1 == p_tier1_max
@@ -209,6 +221,12 @@ ns = mut[~mut.Hugo_Symbol.isin(["NF1", "TP53"]) & ~mut.Variant_Classification.is
     ["Silent", "Intron", "3'UTR", "5'UTR", "3'Flank", "5'Flank", "IGR", "RNA"])]
 pp["logburden"] = np.log1p(ns.assign(P=ns.Tumor_Sample_Barcode.map(s2p)).groupby("P").size().reindex(pp.index).fillna(0))
 met_panel = samp.groupby("panel").SAMPLE_TYPE.apply(lambda s: (s == "Metastasis").mean())
+# Cohort composition by HR status, and the NF1-LoF rate within each: the cohort was assembled to study
+# endocrine resistance, so HR+ dominates even though NF1-LoF is proportionally more common in HR-negative.
+hr_n = pp.hr.value_counts()
+hr_rate = pp.groupby("hr").nf1.mean()
+hr_frac_pos = hr_n["Positive"] / hr_n[["Positive", "Negative"]].sum()
+assert hr_rate["Negative"] > hr_rate["Positive"] and hr_frac_pos > 0.85
 
 def lo(formula, data, term):
     f = smf.logit(formula, data).fit(disp=0); ci = np.exp(f.conf_int().loc[term])
@@ -591,18 +609,24 @@ P(f"Within that subset, every pair of the {len(x_var)} genes showing variation (
   f"below the usual minimum of five, so the leading pairs were re-tested with Fisher's exact test and ranked by V. Pairs "
   f"with V = 1.0, of which there were {x_v_alias} and which arise when two gene symbols label the same records, were "
   f"discarded as aliasing artefacts."),
-P(f"From what remained, {len(tier1)} pairs were selected by hand as headline findings and labelled 'Tier-1' "
-  f"({', '.join(f'{a}–{b}' for a, b in tier1)}), with a secondary 'Tier-2' list below them; the labels were assigned in "
-  f"prose, not by any programmatic threshold, and we keep them here only as names for those two lists. The accompanying "
-  f"text described Tier-1 as pairs supported by two or more patients, but in the tables all {len(tier1)} have "
-  f"n<sub>11</sub> = 1, that is a single patient carrying both fusions, exactly as in the Tier-2 list. Nor does the "
-  f"Fisher p &lt; 0.01 attached to that lower list separate them, since the weakest Tier-1 pair, PTEN–RB1, has "
-  f"p = {p_pten_rb1:.3f}. In practice the two lists "
-  f"separate by effect size, Tier-1 spanning V = {V1[0]:.2f}–{V1[1]:.2f} and the Tier-2 pairs examined here "
-  f"V = {V2[0]:.2f}, which reflects how many patients carry each partner gene rather than any difference in co-occurrence. "
-  f"The same workflow also applied the words 'Tier 1' and 'Tier 2' to an unrelated permutation test of classifier "
-  f"gene-selection frequency; no pair passed it, and it is not considered further. The subset, the pair tables and the V "
-  f"values quoted above are reconstructed from the raw files by the build script of this manuscript.")]
+P(f"From what remained, {len(tier1)} pairs were presented as headline findings under the label 'Tier-1' "
+  f"({', '.join(f'{a}–{b}' for a, b in tier1)}), with a secondary 'Tier-2' list below them. Both labels were applied in "
+  f"prose rather than by a programmatic threshold, and we use them here only as names for those two lists. The stated "
+  f"criterion for Tier-1 was support from two or more patients. Every pair in both lists has n<sub>11</sub> = 1, a single "
+  f"patient carrying both fusions, so the criterion refers not to that cell but to the table margins, the number of "
+  f"patients carrying each partner gene: all {len(tier1)} Tier-1 pairs have at least two carriers of each gene, and most "
+  f"Tier-2 pairs have a gene carried by one patient only. Because n<sub>11</sub> is fixed at 1 throughout, Cramér's V is "
+  f"then a decreasing function of those margins, and the two lists part cleanly by V, Tier-1 spanning "
+  f"V = {V1[0]:.2f}–{V1[1]:.2f} against {V2[0]:.2f}–{V2[-1]:.2f} for Tier-2. The separation is therefore a real one, "
+  f"though it measures how rare each partner gene is rather than how strongly the two co-occur, and it is not applied "
+  f"consistently: {n_t2_also_supported} Tier-2 pairs ("
+  f"{', '.join(f'{a}–{b}' for (a, b), v in sup2.items() if v >= 2)}) also have two or more carriers of each gene and so "
+  f"meet the Tier-1 criterion as stated. The Fisher p &lt; 0.01 attached to the lower list does not separate them either, "
+  f"since the weakest Tier-1 pair, PTEN–RB1, has p = {p_pten_rb1:.3f}. The same workflow also applied the words 'Tier 1' "
+  f"and 'Tier 2' to an unrelated permutation test of classifier gene-selection frequency; no pair passed it, and it is "
+  f"not considered further. What matters for Section 4.1 is that neither list's criterion concerns whether the two "
+  f"fusions arose from one rearrangement, which is the question asked here. The subset, the pair tables, the margins and "
+  f"the V values quoted above are reconstructed from the raw files by the build script of this manuscript.")]
 
 # ---------------- 3. Methods
 story += [P("3. Methods", "h1"), P("3.1 Event-level representation of structural variants", "h2"),
@@ -917,19 +941,25 @@ P("The biological hypothesis survives in narrower form. Daraxonrasib might work 
   "the alterations acquired at progression on daraxonrasib in pancreatic cancer [19], NF1-selected trametinib had an objective "
   "response rate of 4.3% [20], and the RAS-wild-type subgroup of the pancreatic trial was too small to show clear benefit [7]. "
   "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21], any test in HR+ disease should "
-  "combine RAS(ON) inhibition with endocrine therapy. The appropriate next step is preclinical: NF1-deficient ER+ models, "
-  "stratified by biallelic versus heterozygous loss."),
+  "combine RAS(ON) inhibition with endocrine therapy. The appropriate next step is preclinical, in NF1-deficient models "
+  "stratified by biallelic versus heterozygous loss; the orthogonal evidence below puts triple-negative models ahead of "
+  "ER+ ones in that queue."),
 P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, Table 2) qualify that hypothesis in two "
   "ways. The pattern of dependency across paralogs is the more encouraging of them: raised reliance on HRAS and NRAS "
   "while KRAS is untouched is what loss of a GAP acting on all three should produce, and it argues for a multi-selective "
   "RAS(ON) inhibitor over a KRAS-selective agent, which would leave the other two paralogs carrying flux. The subtype is "
-  "the harder finding. Both layers point to Basal-like and triple-negative disease, whereas the MSK-IMPACT associations "
-  "above, TP53 co-occurrence and ESR1 exclusivity, situate NF1 loss in HR+ tumours. The two need not conflict: the panel "
-  "cohort describes where NF1-deficient tumours are found, while the transcriptomic and CRISPR layers describe where that "
-  "loss visibly raises pathway output, and HR+ tumours may hold RAS/MAPK output down through other routes, or the "
-  "luminal strata may simply be too thin on NF1 events to show a shift. Which of those applies is testable and not yet "
-  "tested, so the subgroups should be pursued separately rather than merged, and the endocrine-combination argument above "
-  "applies only to the HR+ arm. Neither layer is large enough to settle the question alone.", "body"),
+  f"the harder finding. Both layers point to Basal-like and triple-negative disease, whereas the MSK-IMPACT associations "
+  f"above, TP53 co-occurrence and ESR1 exclusivity, were drawn within HR+ tumours. That disagreement is weaker than it "
+  f"looks, and largely an artefact of where we looked: the cohort was assembled to study endocrine resistance and is "
+  f"{hr_frac_pos:.0%} HR+ ({hr_n['Positive']:,} against {hr_n['Negative']} HR-negative patients), so it supports "
+  f"subgroup analysis in HR+ disease and little elsewhere. The NF1-LoF rate runs the other way, "
+  f"{hr_rate['Negative']:.1%} of HR-negative against {hr_rate['Positive']:.1%} of HR+ patients, so on rates the panel "
+  f"cohort agrees with the orthogonal layers; the HR+ emphasis reflects the cohort's composition rather than a competing "
+  f"claim about where NF1 loss concentrates. What the orthogonal layers add is the step the panel data cannot reach, "
+  f"that in Basal-like tumours the loss visibly raises pathway output. Whether HR+ tumours hold that output down through "
+  f"other routes, or the luminal strata are simply too thin on NF1 events to show a shift, is testable and untested. The "
+  f"endocrine-combination argument above therefore applies to an HR+ arm that this evidence makes the weaker of the two "
+  f"to take forward. Neither layer is large enough to settle the question alone.", "body"),
 P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and zygosity is inferred from a "
   "purity-free descriptor. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
   "was found and handled, but differently annotated records of one event would escape collapse. The burden covariate is a count on panels of different size, partly absorbed by the panel fixed "

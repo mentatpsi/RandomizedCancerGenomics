@@ -59,4 +59,4 @@ cd ../preprint && python build_preprint.py && python build_compbio.py
 
 The notebook exports its result tables to `results/orthogonal_*.csv`, and both preprint build scripts read them, so re-running the notebook and then the build scripts keeps the manuscripts in sync.
 
-Archived release (v3): https://doi.org/10.5281/zenodo.24753412
+Archived release (v5): https://doi.org/10.5281/zenodo.24753412
