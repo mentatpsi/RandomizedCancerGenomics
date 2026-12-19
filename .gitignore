@@ -1,0 +1,14 @@
+# DepMap 24Q4 files (~2.2 GB), re-downloaded by audit_orthogonal_tcga_depmap.ipynb
+additional_analysis/depmap_data/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+.virtual_documents/
+anaconda_projects/

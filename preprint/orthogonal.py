@@ -10,8 +10,9 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "..", "results")
 NOTEBOOK = "additional_analysis/audit_orthogonal_tcga_depmap.ipynb"
-ZENODO_DOI = "10.5281/zenodo.24753412"   # concept DOI: always resolves to the latest version
-ZENODO_VERSION = "v5"
+ZENODO_DOI = "10.5281/zenodo.24753412"   # concept DOI: covers all versions, resolves to the latest release
+# Version DOIs are minted per release by Zenodo (v5: 10.5281/zenodo.25408724). The manuscripts cite the
+# concept DOI so they do not need rebuilding each time a new version is deposited.
 
 
 def _load():
@@ -84,5 +85,6 @@ def availability_text() -> str:
     return (
         f"The orthogonal TCGA BRCA and DepMap 24Q4 validation is in <i>{NOTEBOOK}</i>, with result tables in "
         f"<i>results/orthogonal_*.csv</i> and cohort details in <i>results/orthogonal_metadata.json</i>. "
-        f"Archived release ({ZENODO_VERSION}): https://doi.org/{ZENODO_DOI}."
+        f"Archived on Zenodo under the concept DOI https://doi.org/{ZENODO_DOI}, which covers all versions and "
+        f"resolves to the latest release; each release also carries its own version DOI."
     )

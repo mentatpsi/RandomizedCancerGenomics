@@ -247,8 +247,8 @@ P("In the patient driving the NF1–PPM1D pair, both 'fusions' are one structura
   "~29 Mb deletion from <i>NF1</i> intron 32 to an intergenic point ~39 kb upstream of <i>PPM1D</i>, listed once under each "
   "gene. Segmented copy number showed no loss across the interval; the NF1 breakpoint lies at the edge of a focal gain in an "
   "<i>ERBB2</i>-amplified tumour, suggesting one junction of a complex 17q rearrangement. The RAD51C–PPM1D pair had the same "
-  "structure. These pairs therefore reflect double counting, not two independent alterations, and the original "
-  "co-occurrence claim is retracted."),
+  "structure. These pairs therefore reflect double counting, not two independent alterations, so the original "
+  "co-occurrence claim is not supported."),
 P("3.2 NF1 loss-of-function is uncommon but larger than the RAS-mutant group", "h2"),
 P("NF1-LoF was present in 59 of 1,756 patients (3.4%): 48 through truncating mutations, 3 through deep deletion and 8 through "
   "structural variants alone (strict definition: 51 patients, 2.9%). A further 33 patients had NF1 missense or in-frame "
@@ -296,7 +296,7 @@ figure(f"{FIG}/fig3_subtype.png",
 
 story += [P("3.4 No NF1–PPM1D co-alteration and no independent survival association", "h2"),
 P("Restricted to patients sequenced on panels covering <i>PPM1D</i>, NF1-LoF and PPM1D gain (amplification or truncating "
-  "mutation) overlapped in 2 patients (OR 0.78, exact 95% CI 0.09–3.10; HR-stratified CMH OR 0.89, p = 0.87). The test is "
+  "mutation) overlapped in 2 patients (OR 0.78, exact 95% CI 0.09–3.10; HR-stratified CMH OR 0.85, p = 0.83). The test is "
   "underpowered and cannot exclude a moderate positive association, but it provides no support for the originally proposed "
   "NF1–PPM1D subgroup."),
 P("In 1,747 patients with 382 deaths, NF1-LoF was not independently associated with overall survival (adjusted HR 1.05, "
@@ -327,8 +327,12 @@ P("Two further considerations shape how the hypothesis could be tested. Because 
   "sample, and an NF1-selected breast trial of fulvestrant ± binimetinib (ComboMATCH EAY191-N2, NCT05554354) closed for slow "
   "accrual [14]. A practical first step is therefore preclinical: testing daraxonrasib, alone and with fulvestrant, in "
   "NF1-deficient ER+ breast cancer models, ideally comparing biallelic with heterozygous loss."),
-P("We found no published proposal to evaluate RAS(ON) inhibitors in NF1-deficient breast cancer, although the approach has "
-  "been proposed for other NF1-associated tumours [9]."),
+P("RAS(ON) inhibition has since been evaluated preclinically in this setting. Lloyd et al. [15] knocked NF1 out of the HR+ "
+  "lines MCF7 and T47D and studied an NF1-mutant HR+/HER2− organoid taken after progression on a CDK4/6 inhibitor: NF1 loss "
+  "induced both MAPK and PI3K signalling, and blockade of RAS or AKT, but not of MEK or ERK, reversed the resistance. That "
+  "supports the combination proposed here, with CDK4/6 blockade alongside endocrine therapy, in engineered knockouts and "
+  "one NF1-mutant organoid. It leaves untested the single-hit truncations and structural-variant-only calls that make up most of this cohort, "
+  "and the triple-negative and HER2+ disease their study excluded."),
 P(orthogonal.paragraph_text()),
 P("<b>Limitations.</b> (1) Single cohort with targeted panel sequencing, which cannot detect non-genetic NF1 inactivation. "
   "(2) Zygosity is uncertain for most NF1 truncations. (3) Most NF1 structural variants are annotated as of undetermined "
@@ -338,8 +342,8 @@ P("<b>Limitations.</b> (1) Single cohort with targeted panel sequencing, which c
   "trial status are current as of December 2026."),
 P("<b>Conclusion.</b> NF1 loss-of-function defines a small, RAS-mutation-negative breast cancer population in which wild-type "
   "RAS is plausibly active. Daraxonrasib's mechanism makes these patients a rational candidate population for RAS(ON) "
-  "inhibition, probably combined with endocrine therapy, but the hypothesis is untested and current clinical evidence in "
-  "RAS-wild-type tumours is weak. It is a reasonable idea to test, not a treatment option.")]
+  "inhibition, probably combined with endocrine therapy and CDK4/6 blockade [15], but no clinical trial has tested it and "
+  "current clinical evidence in RAS-wild-type tumours is weak. It is a reasonable idea to test, not a treatment option.")]
 
 # ---- Back matter
 story += [P("Data and code availability", "h1"),
@@ -373,6 +377,7 @@ refs = [
  "Aronchik I, et al. Acquired resistance to the RAS(ON) multi-selective inhibitor daraxonrasib guides rational combination therapy strategies in pancreatic cancer. <i>Nat Med</i>. 2026. <link href=\"https://www.nature.com/articles/s41591-026-04537-w\" color=\"#1a4f9c\">https://www.nature.com/articles/s41591-026-04537-w</link>",
  "Wisinski KB, et al. Trametinib in NF1- and GNA11/GNAQ-mutated tumors: NCI-MATCH (EAY131) subprotocols S1 and S2. <i>JCO Precis Oncol</i>. 2023 (PMID 37053535).",
  "ComboMATCH EAY191-N2: fulvestrant with or without binimetinib in NF1-altered HR+ metastatic breast cancer. ClinicalTrials.gov NCT05554354 (terminated for slow accrual, 2025).",
+ "Lloyd MR, Chica-Parrado R, Weipert CM, et al. A bedside-to-bench translational analysis of NF1 alterations and CDK4/6 inhibitor resistance in hormone receptor-positive metastatic breast cancer. <i>eBioMedicine</i>. 2025;118:105828. doi:10.1016/j.ebiom.2025.105828.",
 ]
 story.append(P("References", "h1"))
 for i, r in enumerate(refs, 1):
