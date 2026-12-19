@@ -8,7 +8,7 @@ import os, re, sys, platform, warnings
 import numpy as np
 import pandas as pd
 import orthogonal  # orthogonal TCGA/DepMap validation (results/orthogonal_*.csv)
-import scipy, statsmodels, matplotlib
+import scipy, statsmodels, matplotlib, sklearn
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from scipy.stats import fisher_exact
@@ -100,7 +100,48 @@ tier2_art = [f"{a}–{b}" for a, b in [("NF1", "TIMP2"), ("ZFP64", "RAD51C")]
              if single_record(a, b)[0] > 0 and single_record(a, b)[0] == single_record(a, b)[1]]
 assert len(tier1_other) == 5 and n_other_from_top2 == 4 and len(tier2_art) == 2
 
-orig = np.array([[670, 1], [2, 1]])
+# ---- 1a'. Reconstruction of the exploratory screen (Section 2.1): patient x fusion-gene matrix, 674-patient subset
+from sklearn.model_selection import train_test_split
+from itertools import combinations
+cases = list(pd.read_csv(f"{DATA}/case_lists/cases_sequenced.txt", skiprows=5, sep="\t"))
+cases[0] = cases[0].split()[-1]
+xf = fus[fus.Tumor_Sample_Barcode.isin(cases)].assign(P=lambda d: d.Tumor_Sample_Barcode.str.split("-").str[:2].str.join("-"))
+xp = pat.reset_index()[["PATIENT_ID", "OS_STATUS"]]
+xnet = pd.crosstab(xf.P, xf.Hugo_Symbol).gt(0).reindex(xp.PATIENT_ID, fill_value=False)
+xnet["Survived"] = (xp.set_index("PATIENT_ID").OS_STATUS == "0:LIVING").astype(int).values
+alive_g = set(xf[xf.P.isin(xp[xp.OS_STATUS == "0:LIVING"].PATIENT_ID)].Hugo_Symbol)
+dead_g = set(xf[xf.P.isin(xp[xp.OS_STATUS == "1:DECEASED"].PATIENT_ID)].Hugo_Symbol)
+x_feat = alive_g & dead_g                                      # classifier features: fused in >=1 living and >=1 deceased
+_, x_test = train_test_split(xnet, test_size=0.5, random_state=42, shuffle=True)
+x_live, x_dead = xnet[xnet.Survived == 1], xnet[xnet.Survived == 0]
+x_nlive = int(len(x_live) * (x_test.Survived == 0).mean())     # living count set by deceased fraction of a random half
+xsub = pd.concat([x_live.iloc[:x_nlive], x_dead]).drop(columns="Survived")
+x_var = [g for g in xsub.columns if xsub[g].any()]              # genes with variation: the pairs actually tested
+x_npairs = len(x_var) * (len(x_var) - 1) // 2
+def x_table(a, b):
+    return pd.crosstab(xsub[a], xsub[b]).reindex(index=[False, True], columns=[False, True], fill_value=0).values
+def cramers_v(t):
+    """|phi| = Cramer's V for a 2x2 table, as the exploratory screen computed it (chi-square, no correction)."""
+    (n11, n12), (n21, n22) = t
+    den = (n11 + n12) * (n21 + n22) * (n11 + n21) * (n12 + n22)
+    return abs(n11 * n22 - n12 * n21) / np.sqrt(den) if den else 0.0
+x_tier1 = {(a, b): x_table(a, b) for a, b in tier1}
+x_tier2 = {(a, b): x_table(a, b) for a, b in [("NF1", "TIMP2"), ("ZFP64", "RAD51C")]}
+V1 = sorted({round(cramers_v(t), 2) for t in x_tier1.values()})
+V2 = sorted({round(cramers_v(t), 2) for t in x_tier2.values()})
+XM = xsub[x_var].values
+def x_pair_table(i, j):
+    u, v = XM[:, i], XM[:, j]
+    return np.array([[int((~u & ~v).sum()), int((u & ~v).sum())], [int((~u & v).sum()), int((u & v).sum())]])
+x_v_alias = sum(cramers_v(x_pair_table(i, j)) > 0.999 for i, j in combinations(range(len(x_var)), 2))
+assert (len(xsub), len(x_dead), x_nlive, len(x_feat), len(x_var), x_npairs) == (674, 382, 292, 48, 146, 10585)
+assert all(t[1, 1] == 1 for t in x_tier1.values())             # every 'Tier-1' pair had a single co-carrier
+assert V1 == [0.35, 0.41] and V2 == [0.58] and x_v_alias == 83
+p_pten_rb1 = fisher_exact(x_tier1[("PTEN", "RB1")])[1]
+p_tier1_max = max(fisher_exact(t)[1] for t in x_tier1.values())
+assert round(p_pten_rb1, 3) == 0.012 and p_pten_rb1 == p_tier1_max
+orig = x_tier1[("NF1", "PPM1D")]
+assert orig.tolist() == [[670, 1], [2, 1]]
 a_, b_, c_, d_ = orig.ravel()
 phi = (a_ * d_ - b_ * c_) / np.sqrt((a_ + b_) * (c_ + d_) * (a_ + c_) * (b_ + d_))
 p_orig = fisher_exact(orig)[1]
@@ -248,6 +289,35 @@ HR_naive = np.exp(cx_naive.params[0])
 n_tie = int(sv.entry.isin(set(sv.loc[sv.event == 1, 'OS_MONTHS'])).sum())
 HR_u_naive = np.exp(PHReg(sv.OS_MONTHS.values, X[:, :1], status=sv.event.values).fit().params[0])
 assert len(sv) == 1747 and round(HR_adj, 2) == 1.05
+
+# ---- 1h. Orthogonal validation tables (written by additional_analysis/audit_orthogonal_tcga_depmap.ipynb)
+o_nf1, o_sig, o_pam, o_dep = orthogonal.load()
+OM = orthogonal.metadata()
+OT, OD = OM["tcga"], OM["depmap"]
+o_lines = OD["nf1_deficient_lines"]
+o_tnbc = [l for l in o_lines if "TNBC" in l["ModelSubtypeFeatures"]]
+o_pam_t = o_pam.loc[OT["pam50_tested"]]
+o_basal = o_pam.loc["Basal"]
+o_lum_p = min(o_pam.loc["LumA", "p_val"], o_pam.loc["LumB", "p_val"])
+o_dep_q = o_dep["q_val_BH"].min()
+assert OT["n_total"] - OT["n_ras_hotspot_excluded"] == OT["n_analysed"] == 1074
+assert OT["n_nf1_deficient"] + OT["n_nf1_wt"] == OT["n_analysed"]
+assert (OT["n_nf1_lof_mut"] + OT["n_nf1_homdel"] - OT["n_nf1_lof_mut_and_homdel"]) == OT["n_nf1_deficient"]
+assert (int(o_nf1.n_lof), int(o_nf1.n_wt)) == (OT["n_nf1_deficient"], OT["n_nf1_wt"])
+assert (int(o_sig.n_lof), int(o_sig.n_wt)) == (OT["n_nf1_deficient"], OT["n_nf1_wt"])
+assert len(OT["signature_genes"]) == 10 and len(OT["pam50_tested"]) == 4
+assert o_pam.loc[OT["pam50_untested"], "p_val"].isna().all()   # strata with <3 per group are not tested
+assert OD["n_analysed"] == OD["n_nf1_deficient"] + OD["n_nf1_wt"] == 48
+assert len(o_lines) == OD["n_nf1_deficient"] == 4 and len(o_tnbc) == 3
+assert len(OD["genes"]) == len(o_dep) == 7 and set(OD["genes"]) == set(o_dep.index)
+assert (o_dep.n_lof == OD["n_nf1_deficient"]).all() and (o_dep.n_wt == OD["n_nf1_wt"]).all()
+assert o_nf1.delta_med < 0 and o_nf1.p_val < 1e-10 and o_basal.q_val_BH < 0.05 and o_lum_p > 0.5
+assert o_dep_q > 0.05 and o_dep.loc["HRAS", "p_val"] < 0.05 and o_dep.loc["NRAS", "p_val"] < 0.05
+assert o_dep.loc["KRAS", "p_val"] > 0.5
+sgn = orthogonal.signed
+pf = orthogonal.pfmt
+num = lambda x, fmt=".2f": f"{x:{fmt}}".replace("-", "−")   # typographic minus, as in sgn()
+lines_txt = ", ".join(f"<i>{l['CellLineName']}</i>" for l in o_lines)
 
 # =============================================================================================
 # 2. Figures and equation images
@@ -443,9 +513,11 @@ story += [P("Event-level deduplication and panel-aware analysis of indirect RAS-
             f"models with delayed entry, and (vi) estimates power exactly and by simulation. We apply it to the MSK-IMPACT breast cohort "
             f"({N_S:,} samples, {N_P:,} patients) to test whether NF1 loss, an indirect activator of wild-type RAS, defines a "
             f"population for RAS(ON) inhibition. "
-            f"<b>Results.</b> {len(pairs_only_single)} of {len(pairs_all)} within-sample co-fusion gene pairs ({frac_single:.0%}) "
-            f"were supported only by a single SV record, including {len(tier1_artifact)} of the {len(tier1)} previously reported "
-            f"Tier-1 pairs (NF1–PPM1D, RAD51C–PPM1D, BCAS3–BRIP1); all {len(tier1)} rested on a single patient. <i>PPM1D</i> copy number was zero-filled on IMPACT341 (0 of {panel_n['IMPACT341']} samples non-zero). "
+            f"<b>Results.</b> The baseline for comparison is an earlier exploratory screen of the same cohort (Section 2.1), which ranked "
+            f"co-fusion gene pairs by Cramér's V in a {len(xsub)}-patient subset and curated eight headline 'Tier-1' pairs. "
+            f"{len(pairs_only_single)} of {len(pairs_all)} within-sample co-fusion gene pairs ({frac_single:.0%}) "
+            f"were supported only by a single SV record, including {len(tier1_artifact)} of those {len(tier1)} "
+            f"pairs (NF1–PPM1D, RAD51C–PPM1D, BCAS3–BRIP1); all {len(tier1)} rested on a single patient. <i>PPM1D</i> copy number was zero-filled on IMPACT341 (0 of {panel_n['IMPACT341']} samples non-zero). "
             f"NF1-LoF affected {len(L)} patients ({len(L)/N_P:.1%}); the ratio of NF1-LoF to RAS-pathway comparator patients fell "
             f"from {tier_rows[0][4]:.1f} to {tier_rows[2][4]:.1f} as the comparator widened. A metastatic enrichment (crude OR "
             f"{f2(mo['Metastatic, crude'][0])}) attenuated after panel and burden adjustment (OR "
@@ -454,7 +526,8 @@ story += [P("Event-level deduplication and panel-aware analysis of indirect RAS-
             f"{f2(mo['TP53 in HR+ | met, panel, burden, lobular'][0])}). "
             f"<b>Conclusions.</b> Applying established event-level and panel-aware practice reclassified {len(tier1_artifact)} of "
             f"{len(tier1)} headline co-occurrence signals as single rearrangements in this legacy-format cohort. The surviving biological hypothesis, that NF1-deficient breast cancers might respond to RAS(ON) "
-            f"inhibition, is plausible but untested. Code and outputs are fully reproducible.", "abs")]
+            f"inhibition, is plausible but untested; orthogonal transcriptomic and CRISPR data support it in Basal-like "
+            f"rather than HR+ disease. Code and outputs are fully reproducible.", "abs")]
 
 # ---------------- 1. Introduction
 story += [P("1. Introduction", "h1"),
@@ -466,16 +539,20 @@ P("Targeted sequencing panels such as MSK-IMPACT [1] generate large, harmonised 
   "the partners of a single event are perfectly coupled. Panels differ in content across versions, and genes absent from a panel "
   "may be encoded as unaltered rather than missing. Panel version correlates with sequencing era and sample type, and mutation "
   "burden inflates the chance that any two genes are hit."),
-P("This study arose from an exploratory analysis of the same cohort which reported an NF1–PPM1D co-fusion and, through the "
-  "biology of NF1, linked it to daraxonrasib, a RAS(ON) inhibitor that engages both mutant and wild-type RAS-GTP [5, 6] and "
-  "was approved in 2026 for previously treated metastatic pancreatic cancer [7, 8]. NF1 encodes the RAS GTPase-activating "
+P("This study arose from an earlier, preliminary screening pass over the same breast_msk_2018 cohort, carried out in May 2026 "
+  "and described in full in Section 2.1. That exploratory pass ranked gene pairs by their co-occurrence in the fusion table "
+  "and reported an NF1–PPM1D co-fusion among its headline findings. It was there, reasoning from the biology of NF1 rather "
+  "than from any drug-response data, that daraxonrasib was first raised as a candidate: a RAS(ON) inhibitor that engages both "
+  "mutant and wild-type RAS-GTP [5, 6] and "
+  "was approved in 2026 for previously treated metastatic pancreatic cancer [7, 8]. That suggestion is what prompted the "
+  "present analysis. NF1 encodes the RAS GTPase-activating "
   "protein; its loss activates wild-type RAS without a RAS mutation [9]. None of the individual corrections used here is new: "
   "current cBioPortal formats store one structural variant per row [26], panel-aware alteration frequencies are standard "
   "in portal and consortium analyses, confounding of co-occurrence by burden and subtype is well described [4, 25], and "
   "delayed-entry adjustment is recommended for clinical-genomic cohorts [24]. Our contribution is a quantified, fully "
   "reproducible case study: we apply these corrections together to a widely used cohort distributed in the legacy "
-  "one-gene-per-row fusion format, measure how much of a published exploratory signal they remove, and re-test the "
-  "biological hypothesis that motivated it.")]
+  "one-gene-per-row fusion format, measure how much of an exploratory signal they remove, and re-test the "
+  "biological hypothesis that motivated it, including in two datasets outside MSK-IMPACT.")]
 
 figure(f"{FIG}/fig1_pipeline.png",
        "<b>Figure 1.</b> Analysis pipeline. Raw cBioPortal tables (left) are processed by three corrective steps (blue): "
@@ -497,6 +574,35 @@ story += [P("Covariates were defined per patient: HR status from the patient-lev
             "sample is a metastasis; panel<sub>p</sub> as the panel of the patient's first listed sample; and m<sub>p</sub>, the "
             "count of non-silent mutations outside NF1 and TP53 summed over the patient's samples, so that the burden covariate "
             "is not mechanically correlated with the outcome.")]
+
+story += [P("2.1 The baseline exploratory screen", "h2"),
+P(f"The comparison throughout is against an earlier, naive screening workflow run on this same cohort in May 2026, whose "
+  f"outputs this manuscript re-examines. It is summarised here so that the results in Section 4.1 can be read without "
+  f"reference to it. That workflow used only the fusion table, building a patient × gene presence matrix over the "
+  f"{N_P:,} sequenced patients, in which a patient scores 1 for a gene if any of their samples carries a fusion record "
+  f"listing it. Patients were labelled by vital status. Features were the {len(x_feat)} genes fused in at least one living "
+  f"and one deceased patient. Analyses were then run not on the full cohort but on a {len(xsub)}-patient subset, formed by "
+  f"taking all {len(x_dead)} deceased patients together with the first {x_nlive} living patients in clinical-file order, "
+  f"a count fixed by the deceased fraction of one random half of the cohort. The subset is therefore neither random nor "
+  f"class-balanced, and the living patients in it are those appearing earliest in the file."),
+P(f"Within that subset, every pair of the {len(x_var)} genes showing variation ({x_npairs:,} pairs) was tested for "
+  f"co-occurrence by Pearson's chi-square test without continuity correction, with Cramér's V (Eq. 8) as the effect size "
+  f"and Benjamini–Hochberg control of the false-discovery rate. Because fusions are rare, expected cell counts were far "
+  f"below the usual minimum of five, so the leading pairs were re-tested with Fisher's exact test and ranked by V. Pairs "
+  f"with V = 1.0, of which there were {x_v_alias} and which arise when two gene symbols label the same records, were "
+  f"discarded as aliasing artefacts."),
+P(f"From what remained, {len(tier1)} pairs were selected by hand as headline findings and labelled 'Tier-1' "
+  f"({', '.join(f'{a}–{b}' for a, b in tier1)}), with a secondary 'Tier-2' list below them; the labels were assigned in "
+  f"prose, not by any programmatic threshold, and we keep them here only as names for those two lists. The accompanying "
+  f"text described Tier-1 as pairs supported by two or more patients, but in the tables all {len(tier1)} have "
+  f"n<sub>11</sub> = 1, that is a single patient carrying both fusions, exactly as in the Tier-2 list. Nor does the "
+  f"Fisher p &lt; 0.01 attached to that lower list separate them, since the weakest Tier-1 pair, PTEN–RB1, has "
+  f"p = {p_pten_rb1:.3f}. In practice the two lists "
+  f"separate by effect size, Tier-1 spanning V = {V1[0]:.2f}–{V1[1]:.2f} and the Tier-2 pairs examined here "
+  f"V = {V2[0]:.2f}, which reflects how many patients carry each partner gene rather than any difference in co-occurrence. "
+  f"The same workflow also applied the words 'Tier 1' and 'Tier 2' to an unrelated permutation test of classifier "
+  f"gene-selection frequency; no pair passed it, and it is not considered further. The subset, the pair tables and the V "
+  f"values quoted above are reconstructed from the raw files by the build script of this manuscript.")]
 
 # ---------------- 3. Methods
 story += [P("3. Methods", "h1"), P("3.1 Event-level representation of structural variants", "h2"),
@@ -557,8 +663,8 @@ P("For a 2 × 2 table with cell counts n<sub>ij</sub> (index 1 = altered, 2 = un
   "double-altered cell n<sub>11</sub> is hypergeometric:")]
 equation("hyper", 7)
 story += [P("Two-sided p-values sum the probabilities of all tables no more likely than the observed one. Odds ratios are "
-            "reported as conditional maximum-likelihood estimates with exact conditional 95% intervals. The original exploratory pipeline ranked pairs by Cramér's V [12], "
-            "which for a 2 × 2 table equals the absolute phi coefficient:")]
+            "reported as conditional maximum-likelihood estimates with exact conditional 95% intervals. The baseline screen of "
+            "Section 2.1 ranked pairs by Cramér's V [12], which for a 2 × 2 table equals the absolute phi coefficient:")]
 equation("phi", 8)
 story += [P("Stratified associations, for example across HR status, use the Mantel–Haenszel pooled odds ratio [13] over "
             "strata k, tested with the Cochran–Mantel–Haenszel statistic without continuity correction [22]:")]
@@ -598,7 +704,42 @@ equation("powerexact", 14)
 story += [P(f"Here <i>C</i> = {{n<sub>11</sub> ≥ {min(reject_region)}}}: with these margins no table can reach significance in "
             f"the exclusivity direction, so the two-sided test is effectively one-sided towards co-occurrence.")]
 
-story += [P("3.9 Independent verification", "h2"),
+story += [P("3.9 Orthogonal validation in TCGA BRCA and DepMap 24Q4", "h2"),
+P(f"Two datasets outside MSK-IMPACT were used to test the biological hypothesis rather than the corrections. The first is "
+  f"the TCGA breast cohort ({OT['study_id']}), obtained through the cBioPortal API: somatic mutations, discrete GISTIC "
+  f"copy-number calls, batch-normalised RSEM expression and PAM50 subtype, for {OT['n_total']:,} samples with expression "
+  f"data. Samples with a canonical activating KRAS, NRAS or HRAS mutation "
+  f"({', '.join(OT['ras_hotspots'])}; n = {OT['n_ras_hotspot_excluded']}) were removed first, so that direct RAS drivers "
+  f"could not populate the NF1 group, leaving {OT['n_analysed']:,} RAS-wild-type samples. A tumour was called "
+  f"NF1-deficient if it carried an NF1 mutation of a truncating class (frameshift, nonsense, splice site or region, "
+  f"nonstop, translation start site) or a GISTIC homozygous deletion (−2) of NF1: {OT['n_nf1_lof_mut']} by mutation and "
+  f"{OT['n_nf1_homdel']} by deletion, overlapping in {OT['n_nf1_lof_mut_and_homdel']}, giving "
+  f"{OT['n_nf1_deficient']} NF1-deficient against {OT['n_nf1_wt']:,} NF1-wild-type tumours. This is a looser definition "
+  f"than L<sub>p</sub> (Eq. 3), which has no SV arm here and admits splice-region and nonstop variants."),
+P(f"Two per-sample metrics were compared between those groups. The first, a sanity check that the genomic calls track "
+  f"transcript abundance, is NF1 mRNA on the log<sub>2</sub>(RSEM + 1) scale. The second is a RAS/MAPK transcriptional "
+  f"output score: the {len(OT['signature_genes'])} genes {', '.join(OT['signature_genes'])}, each log<sub>2</sub>(RSEM + 1) "
+  f"transformed and then standardised to a Z-score across the whole cohort before group selection, with the score for a "
+  f"sample the mean of its {len(OT['signature_genes'])} Z-scores. Groups were compared by a two-sided Mann–Whitney U test "
+  f"[28] at α = 0.05. The two overall comparisons are single, uncorrected tests, the first of them a sanity check rather "
+  f"than a hypothesis test. The signature was then tested again within each PAM50 subtype, to show that any shift does not "
+  f"follow merely from subtype composition, and across those strata the Benjamini–Hochberg procedure [29] controls the "
+  f"false-discovery rate; strata with fewer than three samples in either group "
+  f"({', '.join(OT['pam50_untested'])}) are not tested, leaving {len(OT['pam50_tested'])} "
+  f"({', '.join(OT['pam50_tested'])})."),
+P(f"The second dataset is the {OD['release']} release, from which the CRISPR screens give the dependency metric used "
+  f"here, {OD['metric']}: the probability, derived from Chronos gene-effect scores [30], that knocking a gene out impairs "
+  f"growth, so that a higher value means a stronger dependency. Of the breast-lineage cell lines with CRISPR data, those "
+  f"with a canonical RAS hotspot mutation were again removed (n = {OD['n_ras_hotspot_excluded']} of "
+  f"{OD['n_breast_with_crispr']}), leaving {OD['n_analysed']}. A line was called NF1-deficient if it carried a "
+  f"truncating or splice NF1 variant or a relative NF1 copy number below {OD['nf1_cn_threshold']}: "
+  f"{OD['n_nf1_deficient']} lines ({lines_txt}), of which {len(o_tnbc)} are triple-negative and one "
+  f"({[l['CellLineName'] for l in o_lines if l not in o_tnbc][0]}) HER2-positive, against {OD['n_nf1_wt']} "
+  f"NF1-wild-type lines. Dependency was compared between the two groups for each of the {len(OD['genes'])} nodes "
+  f"{', '.join(OD['genes'])}, again by two-sided Mann–Whitney U test, with Benjamini–Hochberg correction across those "
+  f"{len(OD['genes'])} genes. Both layers were analysed in a separate notebook, which caches its downloads and writes the "
+  f"result tables that this manuscript reads; no number in Section 4.8 or Table 2 is entered by hand."),
+P("3.10 Independent verification", "h2"),
 P("After the primary analysis, a separate review agent re-derived every number from raw files, re-ran key tests under "
   "alternative specifications (one sample per patient, panel and burden adjustment, broader comparators, zygosity), checked "
   "external claims against primary sources, and searched for supporting and contradicting precedent. Claims were retained only "
@@ -606,9 +747,10 @@ P("After the primary analysis, a separate review agent re-derived every number f
   "and library documentation. All corrections are incorporated. Every number is recomputed from raw data by the build "
   "script, and key values are asserted against constants recorded from the analysis notebook.")]
 
-story += [P("3.10 Software and reproducibility", "h2"),
+story += [P("3.11 Software and reproducibility", "h2"),
 P(f"Python {platform.python_version()}, pandas {pd.__version__}, NumPy {np.__version__}, SciPy {scipy.__version__} [16], "
-  f"statsmodels {statsmodels.__version__} [17] and matplotlib {matplotlib.__version__}. All stochastic steps use seed {SEED}. "
+  f"statsmodels {statsmodels.__version__} [17], scikit-learn {sklearn.__version__} [31] (used only to reproduce the "
+  f"split of Section 2.1) and matplotlib {matplotlib.__version__}. All stochastic steps use seed {SEED}. "
   "The analysis notebook and the scripts that generate this manuscript are in the public repository listed under Data and code "
   "availability.")]
 
@@ -617,13 +759,14 @@ story += [P("4. Results", "h1"), P("4.1 Structural coupling accounts for nearly 
 P(f"The SV table contained {n_records} records describing {n_events} events, of which {n_multi} listed two or more genes. "
   f"Across samples, {len(pairs_in_record)} of {len(pairs_all)} within-sample co-fusion gene pairs occurred inside a single "
   f"record, and {len(pairs_only_single)} ({frac_single:.1%}) had no support from any distinct record (Figure 2A). Of the "
-  f"{len(tier1)} Tier-1 pairs reported by the exploratory analysis, {len(tier1_artifact)} ({', '.join(tier1_artifact)}) "
-  f"were single events in every supporting sample (Figure 2B), as were two Tier-2 pairs ({', '.join(tier2_art)}). "
-  f"Every Tier-1 pair rested on a single patient, and {n_other_from_top2} of the {len(tier1_other)} pairs supported by "
+  f"{len(tier1)} headline 'Tier-1' pairs of the baseline screen (Section 2.1), {len(tier1_artifact)} "
+  f"({', '.join(tier1_artifact)}) were single events in every supporting sample (Figure 2B), as were the two 'Tier-2' "
+  f"pairs examined here ({', '.join(tier2_art)}). "
+  f"Every one of them rested on a single patient, and {n_other_from_top2} of the {len(tier1_other)} pairs supported by "
   f"distinct records came from just two highly rearranged samples. Distinct records therefore do not imply independent "
   f"events, and a minimum-support filter (for example, at least two patients) would have removed all {len(tier1)}."),
-P(f"The NF1–PPM1D signal illustrates the mechanism. In the exploratory pipeline's balanced subset the 2 × 2 table was "
-  f"[[n<sub>11</sub>, n<sub>12</sub>], [n<sub>21</sub>, n<sub>22</sub>]] = [[1, 2], [1, 670]] (674 patients), giving "
+P(f"The NF1–PPM1D signal illustrates the mechanism. In the {len(xsub)}-patient subset of the baseline screen the 2 × 2 table "
+  f"was [[n<sub>11</sub>, n<sub>12</sub>], [n<sub>21</sub>, n<sub>22</sub>]] = [[{d_}, {c_}], [{b_}, {a_}]], giving "
   f"φ = {phi:.3f} and Fisher p = {p_orig:.4f}: a 'significant' association resting on n<sub>11</sub> = 1, a single record "
   f"listed under both genes. Segmented copy number for that sample showed no loss across the annotated ~29 Mb interval and a "
   f"focal gain at the NF1 breakpoint in an ERBB2-amplified tumour, consistent with one junction of a complex 17q "
@@ -631,8 +774,8 @@ P(f"The NF1–PPM1D signal illustrates the mechanism. In the exploratory pipelin
   f"disrupted: the 'PPM1D' label is a nearest-gene annotation.")]
 figure(f"{FIG}/fig2_svcoupling.png",
        f"<b>Figure 2.</b> Structural coupling in the SV table. (A) Within-sample co-fusion gene pairs supported only by a single "
-       f"record (orange) or by at least one pair of distinct records (blue). (B) The {len(tier1)} Tier-1 pairs from the "
-       f"exploratory analysis; pairs in orange are single events in every supporting sample.")
+       f"record (orange) or by at least one pair of distinct records (blue). (B) The {len(tier1)} headline 'Tier-1' pairs of "
+       f"the baseline screen (Section 2.1); pairs in orange are single events in every supporting sample.")
 
 story += [P("4.2 Silent coverage gaps", "h2"),
 P(f"PPM1D copy number was non-zero in 0 of {panel_n['IMPACT341']} IMPACT341 samples, against {cov['IMPACT410']:.1%} and "
@@ -715,11 +858,51 @@ table([["Claim", "Naive analysis", "After correction", "Correction applied"],
       [1.45, 1.35, 2.2, 1.5],
       "<b>Table 1.</b> Effect of each corrective step on the headline claims.")
 
+story += [P("4.8 Orthogonal validation in TCGA BRCA and DepMap", "h2"),
+P(f"In the {OT['n_analysed']:,} RAS-wild-type TCGA BRCA tumours, the {OT['n_nf1_deficient']} called NF1-deficient had "
+  f"lower NF1 mRNA than the {OT['n_nf1_wt']:,} NF1-wild-type tumours (median difference {sgn(o_nf1.delta_med)} "
+  f"log<sub>2</sub> RSEM, p = {pf(o_nf1.p_val)}), confirming that the genomic calls track transcript abundance. The "
+  f"{len(OT['signature_genes'])}-gene RAS/MAPK signature was higher in the same group, but only borderline so "
+  f"({sgn(o_sig.delta_med)} Z, p = {pf(o_sig.p_val)}; Table 2). Stratifying by PAM50 shows why: the shift is confined to "
+  f"Basal-like tumours (n = {int(o_basal.n_lof)} vs {int(o_basal.n_wt)}; {sgn(o_basal.delta_med)} Z, "
+  f"p = {pf(o_basal.p_val)}, BH q = {o_basal.q_val_BH:.3f}), the only one of the {len(OT['pam50_tested'])} testable "
+  f"strata to reach q &lt; 0.05, while the luminal strata show nothing (p ≥ {o_lum_p:.2f}) and dilute the pooled estimate."),
+P(f"In the {OD['release']} CRISPR screens, the {OD['n_nf1_deficient']} NF1-deficient RAS-wild-type breast lines were more "
+  f"dependent than the {OD['n_nf1_wt']} NF1-wild-type lines on <i>HRAS</i> ({sgn(o_dep.loc['HRAS', 'delta_med'], '.3f')} "
+  f"dependency probability, p = {pf(o_dep.loc['HRAS', 'p_val'])}) and <i>NRAS</i> "
+  f"({sgn(o_dep.loc['NRAS', 'delta_med'], '.3f')}, p = {pf(o_dep.loc['NRAS', 'p_val'])}), with <i>MAP2K2</i> and "
+  f"<i>RAF1</i> trending the same way, but not on <i>KRAS</i> "
+  f"({sgn(o_dep.loc['KRAS', 'delta_med'], '.3f')}, p = {pf(o_dep.loc['KRAS', 'p_val'])}; Table 2). No gene survives "
+  f"correction across the {len(OD['genes'])} tested (BH q ≥ {o_dep_q:.2f}), and with {OD['n_nf1_deficient']} lines each "
+  f"group median rests on very few observations. Both layers are therefore directional support only; neither is "
+  f"independently conclusive, and dependency on a gene is not sensitivity to a drug.")]
+
+table([["Layer and comparison", "NF1-deficient", "NF1-wild-type", "Difference", "p", "BH q"]]
+      + [[f"<b>TCGA BRCA</b> (n = {OT['n_analysed']:,}), median metric value", "", "", "", "", ""],
+         [f"NF1 mRNA, log<sub>2</sub>(RSEM + 1) [sanity check]", f"{num(o_nf1.med_lof)} (n = {int(o_nf1.n_lof)})",
+          f"{num(o_nf1.med_wt)} (n = {int(o_nf1.n_wt):,})", sgn(o_nf1.delta_med), pf(o_nf1.p_val), "—"],
+         [f"RAS/MAPK signature Z-score, all subtypes", num(o_sig.med_lof, ".3f"), num(o_sig.med_wt, ".3f"),
+          sgn(o_sig.delta_med), pf(o_sig.p_val), "—"]]
+      + [[f"RAS/MAPK signature Z-score, {s}", f"{num(r.med_lof, '.3f')} (n = {int(r.n_lof)})",
+          f"{num(r.med_wt, '.3f')} (n = {int(r.n_wt)})", sgn(r.delta_med), pf(r.p_val), f"{r.q_val_BH:.3f}"]
+         for s, r in o_pam_t.iterrows()]
+      + [[f"<b>DepMap {OD['release'].split()[1]}</b> (n = {OD['n_analysed']} lines), median dependency probability",
+          "", "", "", "", ""]]
+      + [[f"<i>{g}</i>", f"{num(r.med_lof, '.3f')} (n = {int(r.n_lof)})", f"{num(r.med_wt, '.3f')} (n = {int(r.n_wt)})",
+          sgn(r.delta_med, ".3f"), pf(r.p_val), f"{r.q_val_BH:.2f}"]
+         for g, r in o_dep.loc[OD["genes"]].iterrows()],
+      [2.15, 1.1, 1.1, 0.85, 0.75, 0.55],
+      f"<b>Table 2.</b> Orthogonal validation outside MSK-IMPACT (Section 3.9). Differences are NF1-deficient minus "
+      f"NF1-wild-type medians; p-values are two-sided Mann–Whitney U. Benjamini–Hochberg q-values are computed across the "
+      f"{len(OT['pam50_tested'])} testable PAM50 strata and across the {len(OD['genes'])} DepMap genes; the two overall "
+      f"TCGA comparisons are single uncorrected tests. The {OD['n_nf1_deficient']} NF1-deficient lines are {lines_txt}.")
+
+
 # ---------------- 5. Discussion
 story += [P("5. Discussion", "h1"),
 P("Three general lessons apply to co-occurrence analyses of any panel cohort. First, SV tables must be collapsed to events "
   f"before gene pairs are counted; in this cohort {frac_single:.0%} of co-fusion pairs, and {len(tier1_artifact)} of "
-  f"{len(tier1)} Tier-1 pairs, were partners of one rearrangement. Event collapse is necessary but not sufficient: pairs "
+  f"{len(tier1)} headline 'Tier-1' pairs, were partners of one rearrangement. Event collapse is necessary but not sufficient: pairs "
   "resting on one patient should also be filtered. Second, panel content must be checked gene by gene, because zero-filled genes masquerade as "
   "wild-type and bias associations towards the null. Third, panel version, sample type and mutation burden are entangled, so "
   "enrichment of an alteration in metastases should be tested with these terms in the model before it is read as therapy "
@@ -736,7 +919,17 @@ P("The biological hypothesis survives in narrower form. Daraxonrasib might work 
   "Because neurofibromin also co-represses oestrogen receptor-α independently of RAS [21], any test in HR+ disease should "
   "combine RAS(ON) inhibition with endocrine therapy. The appropriate next step is preclinical: NF1-deficient ER+ models, "
   "stratified by biallelic versus heterozygous loss."),
-P(orthogonal.paragraph_text()),
+P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, Table 2) qualify that hypothesis in two "
+  "ways. The pattern of dependency across paralogs is the more encouraging of them: raised reliance on HRAS and NRAS "
+  "while KRAS is untouched is what loss of a GAP acting on all three should produce, and it argues for a multi-selective "
+  "RAS(ON) inhibitor over a KRAS-selective agent, which would leave the other two paralogs carrying flux. The subtype is "
+  "the harder finding. Both layers point to Basal-like and triple-negative disease, whereas the MSK-IMPACT associations "
+  "above, TP53 co-occurrence and ESR1 exclusivity, situate NF1 loss in HR+ tumours. The two need not conflict: the panel "
+  "cohort describes where NF1-deficient tumours are found, while the transcriptomic and CRISPR layers describe where that "
+  "loss visibly raises pathway output, and HR+ tumours may hold RAS/MAPK output down through other routes, or the "
+  "luminal strata may simply be too thin on NF1 events to show a shift. Which of those applies is testable and not yet "
+  "tested, so the subgroups should be pursued separately rather than merged, and the endocrine-combination argument above "
+  "applies only to the HR+ arm. Neither layer is large enough to settle the question alone.", "body"),
 P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and zygosity is inferred from a "
   "purity-free descriptor. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
   "was found and handled, but differently annotated records of one event would escape collapse. The burden covariate is a count on panels of different size, partly absorbed by the panel fixed "
@@ -784,6 +977,10 @@ refs = [
  "van de Haar J, Canisius S, Yu MK, Voest EE, Wessels LFA, Ideker T. Identifying epistasis in cancer genomes: a delicate affair. <i>Cell</i>. 2019;177:1375–1383.",
  "cBioPortal documentation. File formats: structural variant data (one event per row) and the deprecated fusion format. https://docs.cbioportal.org/file-formats/",
  "Shen R, Seshan VE. FACETS: allele-specific copy number and clonal heterogeneity analysis tool for high-throughput DNA sequencing. <i>Nucleic Acids Res</i>. 2016;44:e131.",
+ "Mann HB, Whitney DR. On a test of whether one of two random variables is stochastically larger than the other. <i>Ann Math Stat</i>. 1947;18:50–60.",
+ "Benjamini Y, Hochberg Y. Controlling the false discovery rate: a practical and powerful approach to multiple testing. <i>J R Stat Soc B</i>. 1995;57:289–300.",
+ "Dempster JM, Boyle I, Vazquez F, et al. Chronos: a cell population dynamics model of CRISPR experiments that improves inference of gene fitness effects. <i>Genome Biol</i>. 2021;22:343.",
+ "Pedregosa F, et al. Scikit-learn: machine learning in Python. <i>J Mach Learn Res</i>. 2011;12:2825–2830.",
 ]
 story.append(P("References", "h1"))
 for i, r in enumerate(refs, 1):

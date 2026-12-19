@@ -10,7 +10,8 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "..", "results")
 NOTEBOOK = "additional_analysis/audit_orthogonal_tcga_depmap.ipynb"
-ZENODO_DOI = "10.5281/zenodo.24753412"
+ZENODO_DOI = "10.5281/zenodo.24753412"   # concept DOI: always resolves to the latest version
+ZENODO_VERSION = "v4"
 
 
 def _load():
@@ -20,6 +21,26 @@ def _load():
     nf1 = overall[overall.Metric.str.startswith("NF1 mRNA")].iloc[0]
     sig = overall[overall.Metric.str.startswith("RAS/MAPK")].iloc[0]
     return nf1, sig, pam50, dep
+
+
+def load():
+    """Public accessor: (NF1 mRNA row, signature row, PAM50 table, DepMap table)."""
+    return _load()
+
+
+def metadata() -> dict:
+    """Cohort counts and NF1-deficient cell-line identities (results/orthogonal_metadata.json)."""
+    import json
+    with open(os.path.join(RESULTS, "orthogonal_metadata.json")) as fh:
+        return json.load(fh)
+
+
+def signed(x, fmt=".2f"):
+    return _signed(x, fmt)
+
+
+def pfmt(p):
+    return _p(p)
 
 
 def _signed(x, fmt=".2f"):
@@ -62,5 +83,6 @@ def paragraph_text() -> str:
 def availability_text() -> str:
     return (
         f"The orthogonal TCGA BRCA and DepMap 24Q4 validation is in <i>{NOTEBOOK}</i>, with result tables in "
-        f"<i>results/orthogonal_*.csv</i>. Archived release (v3): https://doi.org/{ZENODO_DOI}."
+        f"<i>results/orthogonal_*.csv</i> and cohort details in <i>results/orthogonal_metadata.json</i>. "
+        f"Archived release ({ZENODO_VERSION}): https://doi.org/{ZENODO_DOI}."
     )
