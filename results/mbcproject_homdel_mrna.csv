@@ -1,0 +1,4 @@
+group,n,median_NF1_mRNA
+WT (reference),38,97.595
+"-2, low aneuploidy",7,97.0
+"-2, high aneuploidy",10,72.005

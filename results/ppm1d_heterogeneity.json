@@ -1,0 +1,53 @@
+{
+  "question": "Do METABRIC and msk_chord_2024 disagree about NF1 x PPM1D, or is the larger cohort simply uninformative at the smaller cohort's effect size?",
+  "msk_chord_2024": {
+    "n": 5050,
+    "n11": 14,
+    "OR": 1.241368207453368,
+    "lo95": 0.6561792374524983,
+    "hi95": 2.1750288708222363,
+    "p": 0.4370575062577101,
+    "assay": "targeted panel discrete CNA, amplification only, panel-masked"
+  },
+  "metabric": {
+    "n": 2084,
+    "n11": 10,
+    "OR": 2.18675274988044,
+    "p": 0.0346525345531061,
+    "q_BH": 0.0462033794041415,
+    "se_log_or": 0.3603,
+    "assay": "SNP6.0 array gain, genome-wide",
+    "table_reconstructed_from_aggregates": {
+      "a": 10,
+      "b": 41,
+      "c": 204,
+      "d": 1829
+    }
+  },
+  "heterogeneity": {
+    "ratio_of_odds_ratios": 1.7616,
+    "ror_lo95": 0.6977,
+    "ror_hi95": 4.4477,
+    "cochran_Q": 1.4357,
+    "df": 1,
+    "p": 0.2308,
+    "I2": 0.3035,
+    "pooled_OR": 1.5733,
+    "verdict": "The two cohorts are NOT statistically heterogeneous: the difference between them is within sampling error, so the larger cohort does not contradict the smaller one. What it does is fail to reproduce it at a precision that would have detected it."
+  },
+  "assay_caveat": "METABRIC measures PPM1D gain from genome-wide SNP6.0 arrays; msk_chord_2024 from targeted-panel discrete calls on panels carrying PPM1D. A heterogeneity test assumes both estimate one quantity. They may not, in which case the non-significant Q reflects wide intervals rather than genuine agreement.",
+  "17q_context": {
+    "IC1_label": "IC1 = the 17q23 amplicon cluster (PPM1D lies at 17q23)",
+    "IC1_n11": 5,
+    "IC1_n": 132,
+    "metabric_total_n11": 10,
+    "outside_IC1_IC5_OR": 1.6037000973709834,
+    "outside_IC1_IC5_p": 0.4413437355159406,
+    "outside_IC1_IC5_n11": 3,
+    "mantel_haenszel_on_ERBB2": {
+      "OR_pooled": 2.621803988733946,
+      "p": 0.008397273647723469
+    },
+    "reading": "The association survives conditioning on ERBB2 amplification but concentrates in the 17q23 amplicon cluster, so a broad-amplicon explanation is not excluded by the ERBB2 adjustment alone."
+  }
+}

@@ -12,3 +12,19 @@ __pycache__/
 .ipynb_checkpoints/
 .virtual_documents/
 anaconda_projects/
+
+# Local-only raw data caches: never committed (aggregate results only)
+data_local/
+
+# What stays untracked here is the CACHED DATA and INTERMEDIATE FILES: raw per-sample API
+# payloads and the parquet frames derived from them. Not everything in the directory is
+# untracked, and two files are tracked on purpose: the MSigDB gene-set definition (a
+# signature definition with no patient data, committed so signature scoring is reproducible)
+# and the rendered figure (group-level distributions only). Both are named below.
+additional_analysis/orthogonal_cache/*
+!additional_analysis/orthogonal_cache/*.json
+additional_analysis/orthogonal_cache/*.missing.json
+# The rendered figure is tracked on purpose: it is a plot of group-level distributions with
+# no per-sample row behind it, and the manuscript references it. Stated explicitly so that
+# its tracked state is a decision and not a leftover from before the cache was ignored.
+!additional_analysis/orthogonal_cache/tcga_brca_nf1_orthogonal.png

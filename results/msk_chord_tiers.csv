@@ -1,0 +1,4 @@
+tier,nf1_only,comparator_only,overlap,R_k
+A1: RAS hotspots,192,50,3,3.84
+A2: +BRAF/MAP2K1/PTPN11,188,65,7,2.8923076923076922
+A3: +pathway amp,184,160,11,1.15

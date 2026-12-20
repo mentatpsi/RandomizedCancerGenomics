@@ -1,0 +1,2 @@
+ratio_of_odds_ratios,ror_lo95,ror_hi95,cochran_Q,df,p,I2,pooled_OR,verdict,metabric_OR,msk_chord_OR,metabric_n,msk_chord_n
+1.7616,0.6977,4.4477,1.4357,1,0.2308,0.3035,1.5733,"The two cohorts are NOT statistically heterogeneous: the difference between them is within sampling error, so the larger cohort does not contradict the smaller one. What it does is fail to reproduce it at a precision that would have detected it.",2.18675274988044,1.241368207453368,2084,5050

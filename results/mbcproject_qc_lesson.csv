@@ -1,0 +1,5 @@
+test,stage,n,n_lof,n11,OR,p
+NF1-LoF x ERBB2 amplification,"before: all specimens, -2 counted as LoF",373,111,60,2.449826989619377,0.00011987121539874161
+NF1-LoF x ERBB2 amplification,"after: tissue only, -2 held out",271,10,3,0.7488721804511278,1.0
+NF1-LoF x PPM1D gain,"before: all specimens, -2 counted as LoF",373,111,25,3.3361018826135105,0.00022306510461662699
+NF1-LoF x PPM1D gain,"after: tissue only, -2 held out",271,10,3,2.961038961038961,0.1337652591118242

@@ -1,0 +1,370 @@
+{
+  "study": "msk_chord_2024",
+  "licence": "CC BY-NC-ND 4.0 (verified from meta_study.txt)",
+  "framing": "expanded overlapping internal MSK cohort; never pooled with breast_msk_2018",
+  "counts": {
+    "study_samples": 25040,
+    "study_patients": 24950,
+    "breast_samples": 5368,
+    "breast_patients": 5368,
+    "sample_types": {
+      "Primary": 2859,
+      "Metastasis": 2464,
+      "Local Recurrence": 30,
+      "Unknown": 15
+    },
+    "panels": {
+      "IMPACT468": 3170,
+      "IMPACT505": 1066,
+      "IMPACT410": 814,
+      "IMPACT341": 318
+    }
+  },
+  "overlap_with_v1": {
+    "v1_patients": 1756,
+    "shared_patients": 1442,
+    "fraction_of_v1_present": 0.8212,
+    "method": "set intersection of patient identifiers computed in memory from the local breast_msk_2018 clinical file; only counts are emitted, no identifier is printed or written to any tracked file"
+  },
+  "panel_gene_coverage": {
+    "IMPACT468": {
+      "NF1": true,
+      "TP53": true,
+      "ESR1": true,
+      "PPM1D": true,
+      "ERBB2": true,
+      "KRAS": true,
+      "NRAS": true,
+      "HRAS": true,
+      "BRAF": true,
+      "MAP2K1": true,
+      "PTPN11": true,
+      "RAF1": true
+    },
+    "IMPACT505": {
+      "NF1": true,
+      "TP53": true,
+      "ESR1": true,
+      "PPM1D": true,
+      "ERBB2": true,
+      "KRAS": true,
+      "NRAS": true,
+      "HRAS": true,
+      "BRAF": true,
+      "MAP2K1": true,
+      "PTPN11": true,
+      "RAF1": true
+    },
+    "IMPACT410": {
+      "NF1": true,
+      "TP53": true,
+      "ESR1": true,
+      "PPM1D": true,
+      "ERBB2": true,
+      "KRAS": true,
+      "NRAS": true,
+      "HRAS": true,
+      "BRAF": true,
+      "MAP2K1": true,
+      "PTPN11": true,
+      "RAF1": true
+    },
+    "IMPACT341": {
+      "NF1": true,
+      "TP53": true,
+      "ESR1": true,
+      "PPM1D": false,
+      "ERBB2": true,
+      "KRAS": true,
+      "NRAS": true,
+      "HRAS": true,
+      "BRAF": true,
+      "MAP2K1": true,
+      "PTPN11": true,
+      "RAF1": true
+    }
+  },
+  "covered_samples": {
+    "NF1": 5368,
+    "TP53": 5368,
+    "ESR1": 5368,
+    "PPM1D": 5050,
+    "ERBB2": 5368,
+    "KRAS": 5368,
+    "NRAS": 5368,
+    "HRAS": 5368,
+    "BRAF": 5368,
+    "MAP2K1": 5368,
+    "PTPN11": 5368,
+    "RAF1": 5368
+  },
+  "sv": {
+    "rows_breast": 1638,
+    "events_breast": 1621,
+    "collapsed_rows": 17,
+    "collapsed_fraction": 0.0104,
+    "format": "one-event-per-row",
+    "algorithm1_still_acts": "even in the modern one-event-per-row format Algorithm 1 collapses 17 of 1638 rows (~1.0%), so duplicate partner and gene-alias rows persist and event-level de-duplication remains necessary",
+    "note": "modern format already stores one event per row, so the legacy double-counting artefact audited in v1 cannot arise here"
+  },
+  "cna": {
+    "profiled_breast": 5368,
+    "nf1_values_present": 5368,
+    "nf1_codes": [
+      -2.0,
+      -1.5,
+      0.0,
+      2.0
+    ]
+  },
+  "nf1_low": {
+    "code": -1.5,
+    "n_total": 15,
+    "n_not_already_LoF": 15,
+    "rate": 0.0028,
+    "note": "excluded from the Eq. 3 LoF definition; reported as its own stratum"
+  },
+  "nf1": {
+    "T": 154,
+    "D": 10,
+    "V": 32,
+    "shallow_1_5": 15,
+    "LoF": 195,
+    "LoF_strict": 163,
+    "covered": 5368,
+    "LoF_in_covered": 195,
+    "rate_in_covered": 0.0363,
+    "n_trunc_variants": 163,
+    "median_vaf": 0.2725,
+    "frac_rho_lt_0.5": 0.0859,
+    "biallelic_evidence": 19
+  },
+  "receptor_vocabulary": {
+    "source_values": "Yes/No",
+    "mapped_to": "Positive/Negative"
+  },
+  "tmb_note": "TMB_NONSYNONYMOUS present but its exact definition (whether NF1/TP53 are included) is UNVERIFIED from the portal; per-gene-normalised mutation count is used as the primary burden covariate",
+  "multisample_patients": 0,
+  "ppm1d": {
+    "amp_only": {
+      "n": 5050,
+      "n11": 14,
+      "OR": 1.241368207453368,
+      "lo95": 0.6561792374524983,
+      "hi95": 2.1750288708222363,
+      "p": 0.4370575062577101
+    },
+    "amp_plus_truncation": {
+      "n11": 15,
+      "OR": 1.3107381521884864,
+      "lo95": 0.7085733419970539,
+      "hi95": 2.259713720139216,
+      "p": 0.3546801680529923
+    },
+    "metabric_comparator_OR": 2.18675274988044,
+    "comparison": "formal only: see results/ppm1d_heterogeneity.json (ratio of odds ratios, Cochran Q). Interval bounds are not compared against the other cohort's point estimate."
+  },
+  "ppm1d_power_exact": {
+    "1.5": 0.2922,
+    "2.0": 0.7254,
+    "2.5": 0.9385,
+    "3.0": 0.9906,
+    "4.0": 0.9999,
+    "5.0": 1.0
+  },
+  "agents": {
+    "cdk46i_found": [
+      "ABEMACICLIB",
+      "PALBOCICLIB",
+      "RIBOCICLIB"
+    ],
+    "endocrine_found": [
+      "ANASTROZOLE",
+      "ELACESTRANT",
+      "EXEMESTANE",
+      "FULVESTRANT",
+      "LETROZOLE",
+      "RALOXIFENE",
+      "TAMOXIFEN",
+      "TOREMIFENE"
+    ],
+    "n_treatment_rows": 40962
+  },
+  "exposure_categories": {
+    "cdk_exposure": {
+      "naive_at_sampling": 4901,
+      "exposed_before_sampling": 302,
+      "no_treatment_record": 165
+    },
+    "et_exposure": {
+      "naive_at_sampling": 3838,
+      "exposed_before_sampling": 1365,
+      "no_treatment_record": 165
+    }
+  },
+  "cdk_exposure_tests": {
+    "primary_all_breast": {
+      "n_exposed": 302.0,
+      "nf1_exposed": 16.0,
+      "rate_exposed": 0.052980132450331126,
+      "n_naive": 4901.0,
+      "nf1_naive": 170.0,
+      "rate_naive": 0.034686798612528054,
+      "OR_exact": 1.5567312874377337,
+      "lo95": 0.8580018772879283,
+      "hi95": 2.647072542993736,
+      "p": 0.10798805887748766
+    },
+    "power_exact": {
+      "1.5": 0.2845,
+      "2.0": 0.7082,
+      "2.5": 0.9291,
+      "3.0": 0.988
+    },
+    "held_out_categories": {
+      "no_treatment_record": 165
+    },
+    "interpretation": "The upper confidence bound excludes an ESR1-magnitude jump (OR >= 4-5), while the interval remains compatible with a modest enrichment of roughly 1.5-2.5x. The point estimate leans weakly positive. This is NOT a demonstrated null: at this event count the study is well powered only against large effects. The ESR1 result validates that the temporal-ordering pipeline can detect genuine acquired resistance; it does NOT establish power to detect a modest NF1 effect."
+  },
+  "esr1_positive_control": {
+    "OR": 5.871032661071123,
+    "lo95": 4.2781722316315545,
+    "hi95": 7.989643149465181,
+    "p": 1.6789571864639116e-24,
+    "scope": "validates that the temporal-ordering pipeline recovers a known acquired-resistance signal; it does NOT prove the NF1 test has power to detect a modest effect and is never used as evidence about NF1"
+  },
+  "survival": {
+    "anchor": "timeline day 0 is the SEQUENCING date, and OS_MONTHS is measured from that same anchor, not from diagnosis; sample acquisition therefore precedes day 0 for most samples",
+    "n_negative_entry": 3960,
+    "n_zero_entry": 1405,
+    "n_positive_entry": 3,
+    "median_negative_entry_days": -79.0,
+    "median_negative_entry_days_scope": "median over the negative entries only, not over all samples",
+    "clamp": "entry = max(0, e_j). The 3,960 negative entries are samples acquired before the OS anchor, so no risk time precedes their anchor and clamping them to 0 discards nothing; the 1,405 zero entries are already 0. Only the 3 strictly positive entries are genuinely left-truncated, and they keep their entry time, so the model is a delayed-entry fit in form and a no-op in effect here (adjusted HR 1.2428 clamped against 1.1777 with no delayed entry).",
+    "HR_adjusted_no_delayed_entry": 1.1777065508092655,
+    "frac_first_diagnosis_before_anchor": 0.997,
+    "median_first_diagnosis_day": -542.5,
+    "reanchor_note": "re-anchoring entry to the first recorded Diagnosis event is not an available repair: that event precedes the day-0 sequencing anchor for almost every patient, so it moves entry earlier rather than later and still yields no left truncation. A diagnosis-anchored delayed-entry model would require OS measured from diagnosis, which this study does not provide; v1's breast_msk_2018 does, which is why Eq. 11 applies there.",
+    "excluded_fit_removed": "the former 'negative entry excluded' row (HR 1.56, 1.04-2.34, n = 1,408) was dropped: it retains only the day-0 ties, a distinct and biased subcohort, not a stricter analysis of the same one",
+    "ph_split_months": 18.71
+  },
+  "immortal_time_note": "Outcomes on CDK4/6i started AFTER sequencing are not modelled; doing so from these fields would be immortal-time biased. Only pre-sample exposure is used, as an exposure variable, never as an outcome.",
+  "no_treatment_record": {
+    "n": 165,
+    "nf1_lof": 9,
+    "rate": 0.0545,
+    "ci95_exact": [
+      0.0252,
+      0.101
+    ],
+    "closer_to": "post-exposure",
+    "ci_brackets_both_rates": true,
+    "exposed_rate": 0.053,
+    "naive_rate": 0.0347
+  },
+  "cdk_firth_vs_ml": {
+    "ml_OR": 2.0856931026298295,
+    "firth_OR": 2.101175528161253,
+    "shift": 0.0155,
+    "direction": "inflates"
+  },
+  "cdk_firth": {
+    "OR": 2.101175528161253,
+    "lo95": 1.028905783318932,
+    "hi95": 4.290906584179645,
+    "p": 0.04152754659773983,
+    "n_exposed_events": 13
+  },
+  "cdk_prior_et_cells": {
+    "cdk0_et0": {
+      "n": 650,
+      "nf1_lof": 23,
+      "rate": 0.0354
+    },
+    "cdk0_et1": {
+      "n": 728,
+      "nf1_lof": 21,
+      "rate": 0.0288
+    },
+    "cdk1_et0": {
+      "n": 10,
+      "nf1_lof": 2,
+      "rate": 0.2
+    },
+    "cdk1_et1": {
+      "n": 232,
+      "nf1_lof": 11,
+      "rate": 0.0474
+    }
+  },
+  "cdk_prior_et_association": {
+    "crude_OR": 0.8758620689655242,
+    "crude_lo95": 0.5140870110364949,
+    "crude_hi95": 1.492226699729066,
+    "crude_p": 0.6258524135542614,
+    "adjusted_for_exposure_OR": 0.7176789566281189,
+    "adjusted_p": 0.267545348217182,
+    "smallest_cell_n": 10,
+    "reading": "prior ET shows no association with NF1-LoF in its own right, and the smallest cell carries the adjustment, so the movement in the exposure estimate is sparse-cell leverage rather than a demonstrated confounding structure. Firth corrects separation bias, not this."
+  },
+  "cdk_collinearity": {
+    "vif": {
+      "exposed_i": 1.108,
+      "prior_et": 1.111,
+      "logburden_pergene": 1.004
+    },
+    "phi_cdk_vs_et": 0.3122,
+    "n_exposed_and_prior_et": 232
+  },
+  "cdk_bh_excluded_rows": [
+    "HR+/HER2- met | panel, per-gene burden",
+    "HR+/HER2- metastatic"
+  ],
+  "cdk_bh_family_rule": "one row per stratum: crude for 'All breast' and 'HR+/HER2- only', the fully adjusted model for the HR+/HER2- metastatic stratum",
+  "cdk_bh": {
+    "All breast": {
+      "p": 0.10798805887748766,
+      "q_BH": 0.10798805887748766
+    },
+    "HR+/HER2- only": {
+      "p": 0.010732055423562092,
+      "q_BH": 0.03219616627068628
+    },
+    "HR+/HER2- met | panel, burden, prior ET": {
+      "p": 0.048630842540049915,
+      "q_BH": 0.07294626381007488
+    }
+  },
+  "cdk_bh_all_rows": {
+    "All breast": {
+      "p": 0.10798805887748766,
+      "q_BH": 0.12683580855209314
+    },
+    "HR+/HER2- only": {
+      "p": 0.010732055423562092,
+      "q_BH": 0.05366027711781046
+    },
+    "HR+/HER2- metastatic": {
+      "p": 0.12676942733705826,
+      "q_BH": 0.12683580855209314
+    },
+    "HR+/HER2- met | panel, per-gene burden": {
+      "p": 0.12683580855209314,
+      "q_BH": 0.12683580855209314
+    },
+    "HR+/HER2- met | panel, burden, prior ET": {
+      "p": 0.048630842540049915,
+      "q_BH": 0.12157710635012478
+    }
+  },
+  "cdk_bh_sensitivity": {
+    "q_primary_family": 0.0322,
+    "n_primary_rows": 3,
+    "q_all_rows": 0.0537,
+    "n_all_rows": 5,
+    "straddles_0.05": true
+  },
+  "cdk_bh_survivors": [
+    "HR+/HER2- only"
+  ]
+}

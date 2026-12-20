@@ -1,0 +1,107 @@
+{
+  "nf1_discrete_codes_in_cohort": [
+    -2.0,
+    -1.5,
+    0.0,
+    2.0
+  ],
+  "n_truncations": 57,
+  "truncation_discrete_calls": {
+    "0.0": 57
+  },
+  "locus_coordinates_hg19": {
+    "NF1": {
+      "chrom": 17,
+      "start": 29421945,
+      "end": 29709134
+    },
+    "ERBB2": {
+      "chrom": 17,
+      "start": 37844167,
+      "end": 37886679
+    },
+    "PPM1D": {
+      "chrom": 17,
+      "start": 58677543,
+      "end": 58743056
+    }
+  },
+  "locus_coordinate_source": "UCSC hg19 RefSeq gene spans, hand-entered constants; they locate the loci only and no reported statistic depends on their exact edges",
+  "zygosity": {
+    "n_truncations": 57,
+    "n_with_segment_data": 57,
+    "n_without_segment_data": 0,
+    "segmean_NF1_quantiles": {
+      "0.0": -0.7618,
+      "0.1": -0.552,
+      "0.25": -0.3849,
+      "0.5": -0.2174,
+      "0.75": -0.1074,
+      "0.9": 0.0336,
+      "1.0": 0.3436
+    },
+    "frac_negative_logR": 0.8596,
+    "threshold_sweep": {
+      "logR<0.0": 49,
+      "logR<-0.1": 44,
+      "logR<-0.2": 33,
+      "logR<-0.3": 20,
+      "logR<-0.4": 14,
+      "logR<-0.5": 11
+    }
+  },
+  "chr17": {
+    "n_lof_samples": 68,
+    "n_with_seg": 68,
+    "corr_NF1_ERBB2_segmean_pearson": 0.0624,
+    "corr_NF1_ERBB2_segmean_spearman": 0.3375,
+    "n_erbb2_amplified_discrete": 12,
+    "median_segmean_NF1_in_erbb2amp": -0.2627,
+    "median_segmean_NF1_in_erbb2_nonamp": -0.2158,
+    "hr_neg_her2_pos": {
+      "n_samples": 6,
+      "n_erbb2_amp_discrete": 5,
+      "median_segmean_NF1": -0.2627,
+      "median_segmean_ERBB2": 2.252,
+      "n_NF1_negative_logR": 5
+    }
+  },
+  "panels": {
+    "IMPACT341": {
+      "n_genes": 341,
+      "coding_bp": 901587,
+      "coding_mb": 0.902
+    },
+    "IMPACT410": {
+      "n_genes": 410,
+      "coding_bp": 1021743,
+      "coding_mb": 1.022
+    },
+    "IMPACT468": {
+      "n_genes": 469,
+      "coding_bp": 1156473,
+      "coding_mb": 1.156
+    }
+  },
+  "panel_capture_mb": {
+    "source": "number_of_profiled_coding_base_pairs, read from the panel definitions in misc_data/ as the cBioPortal datahub distributes them",
+    "values_mb": {
+      "IMPACT341": 0.902,
+      "IMPACT410": 1.022,
+      "IMPACT468": 1.156
+    },
+    "note": "coding footprint, not total capture including tiling and intronic probes, which is why these are smaller than the 0.98 / 1.06 / 1.22 Mb figures quoted secondhand elsewhere. IMPACT505 is absent from this cohort and its footprint is not in any local file. Burden stays normalised per gene assayed; a per-Mb normaliser is now computable and is reported as a sensitivity below."
+  },
+  "one_sample_rules": {
+    "primary_rule": "first sample per patient by ascending SAMPLE_ID",
+    "alternative_rule": "metastatic sample preferred, ties broken by ascending SAMPLE_ID",
+    "n_patients_multisample": 144,
+    "n_patients_where_rules_differ": 35
+  },
+  "survival": {
+    "n_negative_entry": 115,
+    "n_tie_entry_at_death_time": 4,
+    "ph_split_point_months": 57.45,
+    "note": "Eq. 11 risk set is e_j <= t <= T_j; statsmodels PHReg with entry= uses the same left-truncated risk set, including subjects whose entry equals an event time."
+  }
+}

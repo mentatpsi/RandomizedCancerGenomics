@@ -8,6 +8,14 @@ import os, re, sys, platform, warnings
 import numpy as np
 import pandas as pd
 import orthogonal  # orthogonal TCGA/DepMap validation (results/orthogonal_*.csv)
+
+try:                                    # page-count guard only; never required to build
+    from pypdfium2 import PdfDocument as _PdfDoc
+
+    def page_count(path):
+        return len(_PdfDoc(path))
+except Exception:
+    page_count = None
 import scipy, statsmodels, matplotlib, sklearn
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -384,6 +392,142 @@ num = lambda x, fmt=".2f": f"{x:{fmt}}".replace("-", "−")   # typographic minu
 lines_txt = ", ".join(f"<i>{l['CellLineName']}</i>" for l in o_lines)
 
 # =============================================================================================
+# ---- 1i. v2 external-cohort results, loaded from the audit scripts' aggregate outputs -------
+# Single-source-of-truth rule: this file must not restate any number by hand. Every v2 figure
+# quoted in the Discussion is read here from the JSON/CSV the audit scripts emit, so a change in
+# any audit propagates into the manuscript (or fails the assertions below).
+import json as _json
+
+_RES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
+
+
+def _j(name):
+    with open(os.path.join(_RES, name)) as fh:
+        return _json.load(fh)
+
+
+def _c(name):
+    return pd.read_csv(os.path.join(_RES, name))
+
+
+MB = _j("metabric_metadata.json")                 # METABRIC: orthogonal CNA platform
+CH = _j("msk_chord_metadata.json")                # MSK-CHORD: expanded, OVERLAPPING MSK cohort
+MP = _j("mbcproject_metadata.json")               # MBC Project: independent, small, metastatic
+MB_ASSOC, CH_ASSOC = _c("metabric_associations.csv"), _c("msk_chord_associations.csv")
+MB_SIG, TC_SIG = _c("metabric_signatures.csv"), _c("tcga_signatures_v2.csv")
+CH_CDK, CH_MODELS = _c("msk_chord_cdk_test.csv"), _c("msk_chord_models.csv")
+MB_17Q, MP_QC = _c("metabric_ppm1d_17q.csv"), _c("mbcproject_qc_lesson.csv")
+
+# METABRIC zygosity: the result that settles what MSK-IMPACT could only corroborate.
+_z = MB["zygosity"]
+Z_TRUNC, Z_HEMI_TRUNC = _z["n_trunc"], _z["n_trunc_and_hemi"]
+Z_FRAC = Z_HEMI_TRUNC / Z_TRUNC
+Z_OR, Z_P, Z_BASE = _z["trunc_hemi_OR"], _z["trunc_hemi_p"], _z["frac_cohort_hemi"]
+assert Z_HEMI_TRUNC == 32 and Z_TRUNC == 42, (Z_HEMI_TRUNC, Z_TRUNC)
+
+# MSK-CHORD headline counts and the CDK4/6i exposure test.
+CH_N, CH_LOF = CH["counts"]["breast_samples"], CH["nf1"]["LoF"]
+CH_OVERLAP = CH["overlap_with_v1"]
+_cdk = {r["subset"]: r for r in CH_CDK.to_dict("records")}
+CDK_ALL, CDK_HR = _cdk["All breast"], _cdk["HR+/HER2- only"]
+CDK_HRMET = _cdk["HR+/HER2- metastatic"]
+CDK_ADJ = _cdk.get("HR+/HER2- met | panel, burden, prior ET", {})
+ESR1_CTL = CH["esr1_positive_control"]
+CDK_BH_SURVIVORS = CH.get("cdk_bh_survivors", [])
+CDK_Q_HR = float(CH["cdk_bh"]["HR+/HER2- only"]["q_BH"])
+CDK_BH_SENS = CH.get("cdk_bh_sensitivity", {})
+# how many exposure rows exist in total, vs the four the protocol corrects across
+CDK_N_ROWS_ALL = int(_c("msk_chord_cdk_test.csv").p.notna().sum())
+CDK_N_ROWS_BH = int(_c("msk_chord_cdk_test.csv").q_BH.notna().sum())
+CDK_STEPS = {r["model"]: r for r in _c("msk_chord_cdk_stepwise.csv").to_dict("records")}
+CDK_Q_ADJ = float(CH["cdk_bh"]["HR+/HER2- met | panel, burden, prior ET"]["q_BH"])
+CDK_Q_ADJ_ALL = float(CH["cdk_bh_all_rows"]["HR+/HER2- met | panel, burden, prior ET"]["q_BH"])
+CDK_CELLS = CH["cdk_prior_et_cells"]            # the 2x2x2 behind the prior-ET adjustment
+CDK_ET_ASSOC = CH["cdk_prior_et_association"]
+# Metastatic composition of the HR+/HER2- comparison, the imbalance the adjusted model addresses
+CDK_MET_EXP = CDK_HRMET["n_exposed"] / CDK_HR["n_exposed"]
+CDK_MET_NAI = CDK_HRMET["n_naive"] / CDK_HR["n_naive"]
+# ---- cross-cohort survival (M3). Read from results/, with crude and adjusted kept distinct
+# and every covariate named, because "adjusted" alone is not a specification.
+CH_SURV = {r["model"]: r for r in _c("msk_chord_survival.csv").to_dict("records")}
+MB_SURV = {(r["endpoint"], "crude" if r["model"] == "crude" else "adjusted"): r
+           for r in _c("metabric_survival.csv").to_dict("records")}
+MB_SURV_COVARS = [r["model"] for r in _c("metabric_survival.csv").to_dict("records")
+                  if r["model"] != "crude"][0]
+CH_ANCHOR = CH["survival"]
+CDK_FIRTH = CH.get("cdk_firth", {})
+# MSK-CHORD subtype rates, read rather than asserted: the v1 ordering is not reproduced exactly,
+# so the comparison is stated in terms of what does hold (the extremes) and what does not.
+CH_SUB = _c("msk_chord_subtypes.csv").set_index("subtype").sort_values("rate", ascending=False)
+CH_SUB_TOP, CH_SUB_BOT = CH_SUB.index[0], CH_SUB.index[-1]
+CH_SUB_TOP_RATE, CH_SUB_BOT_RATE = float(CH_SUB.rate.iloc[0]), float(CH_SUB.rate.iloc[-1])
+CH_SUB_MID_GAP = float(CH_SUB.rate.iloc[1] - CH_SUB.rate.iloc[2]) * 100
+# v1 and MSK-CHORD agree on which subtype is highest and which lowest; the middle pair does not
+# carry over, so a claim of identical ordering would be wrong.
+assert CH_SUB_TOP.replace("-", "−") == sub_tab.rate.idxmax().replace("-", "−")
+CDK_VIF = CH.get("cdk_collinearity", {})
+CDK_NTR = CH.get("no_treatment_record", {})
+PPM_HET = _j("ppm1d_heterogeneity.json")
+MP_R2 = MP.get("r2_specificity", {})
+PPM_CH = CH["ppm1d"]["amp_only"]
+PPM_POWER = CH["ppm1d_power_exact"]
+
+# PPM1D in METABRIC, and the 17q confounding check.
+_pm = MB_ASSOC[MB_ASSOC.test.str.startswith("PPM1D")].iloc[0]
+PPM_MB = {"OR": float(_pm.OR), "p": float(_pm.p), "q": float(_pm.q_val_BH), "n11": int(_pm.n11)}
+_17 = {r["stratum"]: r for r in MB_17Q.to_dict("records")}
+PPM_MH = MB.get("ppm1d_17q_check_mh", {})
+
+# Luminal MAPK: the figures that replace the dropped PI3K/AKT speculation.
+def _sig(df, signature, stratum):
+    r = df[(df.signature == signature) & (df.stratum == stratum)]
+    return r.iloc[0] if len(r) else None
+
+
+TC_ALL10, TC_ALL9 = _sig(TC_SIG, "RAS_MAPK_10", "ALL (uncorrected)"), _sig(TC_SIG, "RAS_MAPK_9_noCCND1", "ALL (uncorrected)")
+TC_LUMA10 = _sig(TC_SIG, "RAS_MAPK_10", "LumA")
+TC_LUMA_PI3K = _sig(TC_SIG, "PI3K_AKT_MTOR", "LumA")
+# Every stratum in which the single pre-specified PI3K/AKT signature was tested and returned a
+# nominal result is reported, not only the stratum that supports withdrawing the explanation.
+# PRESPECIFICATION_v2.md fixes one signature and commits to reporting whatever it gives.
+TC_ALL_PI3K = _sig(TC_SIG, "PI3K_AKT_MTOR", "ALL (uncorrected)")
+MB_ALL_PI3K = _sig(MB_SIG, "PI3K_AKT_MTOR", "ALL (uncorrected)")
+def _fam(df, signature, family, stratum):
+    """Pick a stratum by family as well as name: 'Positive' exists in both ER and HER2."""
+    r = df[(df.signature == signature) & (df.family == family) & (df.stratum == stratum)]
+    return r.iloc[0] if len(r) else None
+
+
+MB_ERPOS_PI3K = _fam(MB_SIG, "PI3K_AKT_MTOR", "ER", "Positive")
+MB_HER2NEG_PI3K = _fam(MB_SIG, "PI3K_AKT_MTOR", "HER2", "Negative")
+MB_LUMA_PI3K = _sig(MB_SIG, "PI3K_AKT_MTOR", "LumA")
+# Smallest BH q among the nominal PI3K rows, so the correction can be stated as one bound.
+PI3K_QMIN = float(min(MB_ERPOS_PI3K.q_val_BH, MB_HER2NEG_PI3K.q_val_BH, TC_LUMA_PI3K.q_val_BH))
+assert TC_ALL_PI3K is not None and MB_ALL_PI3K is not None
+MB_LUMA10, MB_LUMA9 = _sig(MB_SIG, "RAS_MAPK_10", "LumA"), _sig(MB_SIG, "RAS_MAPK_9_noCCND1", "LumA")
+MB_IC10 = _sig(MB_SIG, "RAS_MAPK_10", "10")
+assert TC_ALL10 is not None and MB_LUMA10 is not None and MB_IC10 is not None
+
+# MBC Project QC lesson: same tests, before and after the specimen split.
+_qc = {(r["test"], r["stage"].split(":")[0]): r for r in MP_QC.to_dict("records")}
+_FOC = _j("sens_focality.json")
+FOC_SPAN = _FOC["nf1_segment_span_mb_median"]
+FOC_FRAC = _FOC["truncated_frac_negative_nf1_logR"]
+FOC_CTRL = _FOC["control_frac_negative_nf1_logR"]
+FOC_N_FOCAL, FOC_P = _FOC["n_focal_lt_10mb"], _FOC["mannwhitney_p_trunc_vs_control"]
+# Two denominators circulate for the same quantity: samples carrying a truncation (focality
+# audit) and truncating variants (zygosity audit). They differ because five samples carry two.
+# Both are stated rather than silently rounded to the same figure.
+FOC_N = int(_FOC["n_truncation_samples"])
+SENS_FRAC_VAR = float(_j("sens_metadata.json")["zygosity"]["frac_negative_logR"])
+assert FOC_CTRL > 0.5, "control baseline is the whole point of this comparison"
+MP_SIG = _c("mbcproject_signatures.csv")
+_mp_lof_rows = MP_SIG[MP_SIG.group.str.contains("trunc", case=False)]
+MP_RNA_LOF = int(_mp_lof_rows.n_group.iloc[0]) if len(_mp_lof_rows) else 0
+MP_MIN_FORMAL = 10          # pre-specified threshold, mirrored from audit_mbcproject.py
+assert MP_RNA_LOF < MP_MIN_FORMAL, "MBC Project is no longer underpowered; update the prose"
+MP_STRATA = MP["strata"]
+
 # 2. Figures and equation images
 # =============================================================================================
 C1, C1L, C2, INK, INK2 = "#2a78d6", "#a9c8f0", "#eb6834", "#0b0b0b", "#52514e"
@@ -408,7 +552,10 @@ eq("hyper", r"$\Pr(n_{11}=k)=\dfrac{\binom{n_{1\cdot}}{k}\binom{n_{2\cdot}}{n_{\
 eq("phi", r"$\phi=\dfrac{n_{11}n_{22}-n_{12}n_{21}}{\sqrt{n_{1\cdot}\,n_{2\cdot}\,n_{\cdot1}\,n_{\cdot2}}},\qquad V=|\phi|\ \mathrm{for\ a}\ 2\times2\ \mathrm{table}$")
 eq("mh", r"$\hat{\psi}_{\mathrm{MH}}=\dfrac{\sum_k n_{11k}\,n_{22k}/N_k}{\sum_k n_{12k}\,n_{21k}/N_k}$")
 eq("logit", r"$\mathrm{logit}\,\Pr(L_p=1)=\beta_0+\beta_1 M_p+\sum_{j}\gamma_j\,\mathbf{1}[\mathrm{panel}_p=j]+\kappa\,\log(1+m_p)+\eta^{\top}z_p$")
-eq("cox", r"$h_p(t)=h_0(t)\exp(x_p^{\top}\beta),\qquad R(t)=\{\,j:\ e_j<t\leq T_j\,\}$")
+# Risk-set bound is inclusive at entry: a subject entering exactly at an event time IS at risk.
+# Verified empirically against statsmodels PHReg.loglike with a synthetic left-truncation
+# fixture, which matches e_j <= t <= T_j and not e_j < t.
+eq("cox", r"$h_p(t)=h_0(t)\exp(x_p^{\top}\beta),\qquad R(t)=\{\,j:\ e_j\leq t\leq T_j\,\}$")
 eq("pl", r"$\mathcal{L}(\beta)=\prod_{p:\,\delta_p=1}\dfrac{\exp(x_p^{\top}\beta)}{\sum_{j\in R(T_p)}\exp(x_j^{\top}\beta)}$")
 eq("power", r"$B_p\sim\mathrm{Bern}(q_B),\quad \mathrm{logit}\,\Pr(L_p=1\mid B_p)=\alpha_0+\log\theta\cdot B_p,\quad \widehat{\mathrm{power}}(\theta)=\frac{1}{K}\sum_{i=1}^{K}\mathbf{1}[p_i<0.05]$")
 eq("powerexact", r"$\mathrm{power}_{\mathrm{cond}}(\theta)=\sum_{k\,\in\,\mathcal{C}}\Pr_{\theta}(n_{11}=k\mid n_{1\cdot},n_{\cdot1},N),\qquad \Pr_{\theta}(n_{11}=k)\propto\binom{n_{1\cdot}}{k}\binom{n_{2\cdot}}{n_{\cdot1}-k}\theta^{k}$")
@@ -780,7 +927,10 @@ story += [P(f"with δ<sub>p</sub> the death indicator and x<sub>p</sub> = (NF1-L
             f"the Breslow approximation. statsmodels includes a subject whose entry time equals an event time in that risk set "
             f"(e<sub>j</sub> ≤ t); {n_tie} patients entered at an observed death time. Negative entry times "
             f"(sequencing before the recorded diagnosis date; n = {n_clip}) were set to 0, and {n_excl} patients whose entry "
-            f"was not before the end of follow-up were excluded.")]
+            f"was not before the end of follow-up were excluded. Proportional hazards is checked by "
+            f"re-estimating the hazard ratio either side of the median event time and comparing the two "
+            f"intervals; statsmodels exposes no Schoenfeld-residual test, so this is a weaker check than a "
+            f"formal zph test, and the v2 cohorts' survival models carry the same limitation.")]
 
 story += [P("3.8 Power by simulation", "h2"),
 P("For the NF1 × PPM1D test we computed power in two ways. The simulation draws cohorts of the observed size with "
@@ -886,7 +1036,25 @@ P(f"NF1-LoF was called in {len(L)} patients ({len(L)/N_P:.1%}): {len(T)} with tr
   f"variant. Taking the two criteria of Section 3.2 together, which are disjoint here because no truncation shares a "
   f"sample with a deep deletion, biallelic inactivation is directly supported in {n_biallelic} of {len(L)} patients "
   f"({n_two} by two truncations and {len(D)} by deep deletion). The remaining {len(L) - n_biallelic} rest on a single "
-  f"truncation or on an SV call alone, a limitation of panel data without allele-specific copy number.")]
+  f"truncation or on an SV call alone, a limitation of panel data without allele-specific copy number."),
+P(f"<b>That {n_biallelic}/{len(L)} is an assay limit, not a biological finding.</b> Read naively it suggests most NF1 "
+  f"loss is monoallelic. METABRIC shows otherwise. There, SNP6.0 arrays resolve copy number genome-wide instead of "
+  f"across a targeted panel, and {Z_HEMI_TRUNC} of {Z_TRUNC} NF1 truncations ({Z_FRAC:.0%}) co-occur with hemizygous "
+  f"loss of the other allele (OR {Z_OR:.2f}, Fisher p = {Z_P:.1e}) — measured against a baseline in which "
+  f"{Z_BASE:.1%} of the whole cohort is hemizygous at NF1, so the enrichment is relative to that pool and not to zero. "
+  f"Most clinical NF1 truncation is therefore accompanied by loss of the second allele; MSK-IMPACT simply cannot see it, "
+  f"because a panel reports no copy-number call across most of the NF1 locus. The {n_biallelic}/{len(L)} figure "
+  f"measures the sensitivity of the caller and the assay, not the zygosity of the disease."),
+P(f"Our own MSK segment-level data point the same way but cannot establish it, and we keep them as corroboration only. "
+  f"Truncations fall on negative-logR segments in {FOC_FRAC:.0%} of the {FOC_N:d} samples carrying one "
+  f"(the same fraction over the {n_trunc} truncating variants rather than their samples is "
+  f"{SENS_FRAC_VAR:.0%}), but the median segment spans "
+  f"{FOC_SPAN:.1f} Mb — these are arm-scale segments, not focal deletions — and {FOC_CTRL:.0%} of unaltered control "
+  f"samples are also negative at NF1. The excess survives both internal and control baselines, yet a purity-free "
+  f"descriptor on broad segments cannot distinguish a second-allele loss from background aneuploidy. Only the "
+  f"orthogonal platform settles it. Neither cohort phases the two events, so <i>trans</i> configuration is inferred "
+  f"from co-occurrence rather than demonstrated, and subclonality (Figure 3) remains an alternative for the lowest-ρ "
+  f"calls.")]
 figure(f"{FIG}/fig3_vaf.png",
        "<b>Figure 3.</b> Allele fractions of NF1 truncating variants. (A) Absolute VAF. (B) VAF relative to the highest-VAF "
        "variant in the same sample (ρ, Eq. 4); values below 0.5 (dashed) suggest possible subclonality.")
@@ -948,7 +1116,39 @@ P(f"In the covered set, NF1-LoF and PPM1D gain (amplification or truncation) co-
   f"status OR {st_ppm.oddsratio_pooled:.2f}, p = {st_ppm_p:.2f}). Power was {pw[2]:.0%} by simulation (Eq. 13) and {pw_exact[2]:.0%} exactly "
   f"(Eq. 14) for θ = 2, and {pw[3]:.0%} and {pw_exact[3]:.0%} for θ = 3, reaching 80% only near "
   f"θ ≈ {next((t for t, p in zip(thetas, pw_exact) if p >= 0.8), '>6')} (Figure 7). "
-  f"The data therefore provide no evidence for the proposed co-selection but cannot exclude a moderate effect.")]
+  f"The data therefore provide no evidence for the proposed co-selection but cannot exclude a moderate effect."),
+P(f"<b>Three cohorts, reported in full.</b> Two further cohorts bear on this and they disagree, so we give both "
+  f"rather than the one that fits. METABRIC is independent of MSK; the expanded MSK cohort is not independent of the "
+  f"baseline one and is reported as a larger, overlapping re-measurement rather than as replication. In METABRIC, where SNP6.0 resolves copy number genome-wide, NF1-LoF and PPM1D "
+  f"gain co-occur in {PPM_MB['n11']} samples at OR {PPM_MB['OR']:.2f} (Fisher p = {PPM_MB['p']:.3f}, "
+  f"BH q = {PPM_MB['q']:.3f}) — nominally positive. In the expanded MSK cohort, with "
+  f"{int(PPM_CH['n']):,} samples on a PPM1D-bearing panel, the amplification-only estimate is "
+  f"OR {PPM_CH['OR']:.2f} (exact 95% CI {PPM_CH['lo95']:.2f}–{PPM_CH['hi95']:.2f}, p = {PPM_CH['p']:.2f}), with exact "
+  f"conditional power of {float(PPM_POWER['2.0']):.0%} at θ = 2 and {float(PPM_POWER['3.0']):.0%} at θ = 3. Rather "
+  f"than compare interval bounds informally, we tested the two directly: the ratio of odds ratios is "
+  f"{PPM_HET['heterogeneity']['ratio_of_odds_ratios']:.2f} "
+  f"(95% CI {PPM_HET['heterogeneity']['ror_lo95']:.2f}–{PPM_HET['heterogeneity']['ror_hi95']:.2f}), Cochran "
+  f"Q = {PPM_HET['heterogeneity']['cochran_Q']:.2f} on 1 df, p = {PPM_HET['heterogeneity']['p']:.2f}, "
+  f"I² = {PPM_HET['heterogeneity']['I2']:.0%}. The cohorts are therefore <i>not</i> statistically heterogeneous: the "
+  f"larger one does not contradict the smaller, it fails to reproduce it at a precision that would have detected the "
+  f"effect. One caveat limits even that reading — METABRIC scores PPM1D gain from genome-wide arrays and the MSK "
+  f"cohort from targeted-panel discrete calls, so treating them as estimates of a single quantity is an assumption."),
+P(f"<b>Is it 17q?</b> PPM1D (17q23) and ERBB2 (17q12) lie on the same arm, so broad 17q gain could manufacture the "
+  f"association. Conditioning on ERBB2 amplification does not remove it (Mantel–Haenszel OR "
+  f"{PPM_MH.get('OR_pooled', float('nan')):.2f}, p = {PPM_MH.get('p', float('nan')):.3f}), and it is present in "
+  f"ERBB2-non-amplified samples (OR {_17['ERBB2-non-amplified']['OR']:.2f}, "
+  f"p = {_17['ERBB2-non-amplified']['p']:.3f}). But it concentrates in the 17q23-gain integrative cluster: "
+  f"{int(_17['IC1 (17q23 gain)']['n11'])} of the {PPM_MB['n11']} co-occurrences fall in IC1, the 17q23 amplicon "
+  f"cluster in which PPM1D itself lies (n = {int(_17['IC1 (17q23 gain)']['n'])}), and outside IC1 and IC5 "
+  f"(the ERBB2-amplified cluster) the association is "
+  f"OR {_17['outside IC1 and IC5']['OR']:.2f} (p = {_17['outside IC1 and IC5']['p']:.2f}) on "
+  f"{int(_17['outside IC1 and IC5']['n11'])} co-occurrences. A cluster-restricted signal on a shared chromosome arm is "
+  f"what broad co-amplification looks like."),
+P("<b>What this does not do.</b> None of this rehabilitates the original NF1–PPM1D finding. That hit was a single "
+  "structural-variant record whose distal breakpoint lies upstream of PPM1D, on a panel where PPM1D copy number was "
+  "never measured (Section 4.1); it was an annotation artefact, and a nominal copy-number association in a different "
+  "cohort on a different platform is not the same claim. We report the METABRIC result because suppressing an "
+  "inconvenient positive would be the same error as having published the original one, not because it revives it.")]
 figure(f"{FIG}/fig6_power.png",
        f"<b>Figure 7.</b> Power of the two-sided Fisher test for NF1-LoF × PPM1D gain at the observed cohort size: simulated "
        f"with Bernoulli margins (K = 2,000 replicates per θ; seed {SEED}) and exact at fixed margins. The dotted line marks the "
@@ -962,7 +1162,52 @@ P(f"In {len(sv):,} patients ({int(sv.event.sum())} deaths, of which {n_death_lof
   f"{HR_u:.2f} ({HR_uci[0]:.2f}–{HR_uci[1]:.2f}), against {HR_u_naive:.2f} without delayed entry; adjusted, the "
   f"corresponding values were {HR_adj:.2f} and {HR_naive:.2f}. These differences are small relative to the confidence "
   f"intervals, so in this cohort the delayed-entry correction did not materially change the NF1 estimate, although it "
-  f"remains necessary in principle because entry is substantially delayed for many patients [24].")]
+  f"remains necessary in principle because entry is substantially delayed for many patients [24]."),
+P(f"<b>The v2 cohorts, and what their time axes are.</b> Reporting only the v1 estimate would have been selective: "
+  f"two further cohorts carry survival data and both point the same way, somewhat more strongly. In "
+  f"METABRIC, NF1-LoF carries a crude overall-survival hazard ratio of "
+  f"{MB_SURV[('OS','crude')]['HR']:.2f} (95% CI {MB_SURV[('OS','crude')]['lo']:.2f}–{MB_SURV[('OS','crude')]['hi']:.2f}; "
+  f"{int(MB_SURV[('OS','crude')]['events']):,} deaths in {int(MB_SURV[('OS','crude')]['n']):,} patients, "
+  f"{int(MB_SURV[('OS','crude')]['n_nf1'])} of them NF1-LoF), attenuating to "
+  f"{MB_SURV[('OS','adjusted')]['HR']:.2f} ({MB_SURV[('OS','adjusted')]['lo']:.2f}–"
+  f"{MB_SURV[('OS','adjusted')]['hi']:.2f}) when adjusted for ER status, HER2 status, age at diagnosis, grade and "
+  f"<i>TP53</i> mutation. Relapse-free survival behaves the same way: crude "
+  f"{MB_SURV[('RFS','crude')]['HR']:.2f} ({MB_SURV[('RFS','crude')]['lo']:.2f}–{MB_SURV[('RFS','crude')]['hi']:.2f}), "
+  f"adjusted for the same five covariates {MB_SURV[('RFS','adjusted')]['HR']:.2f} "
+  f"({MB_SURV[('RFS','adjusted')]['lo']:.2f}–{MB_SURV[('RFS','adjusted')]['hi']:.2f}). In <i>msk_chord_2024</i> the "
+  f"crude estimate is {CH_SURV['crude (NF1-LoF only)']['HR']:.2f} "
+  f"({CH_SURV['crude (NF1-LoF only)']['lo']:.2f}–{CH_SURV['crude (NF1-LoF only)']['hi']:.2f}) on "
+  f"{int(CH_SURV['crude (NF1-LoF only)']['events']):,} deaths in "
+  f"{int(CH_SURV['crude (NF1-LoF only)']['n']):,} samples, falling to "
+  f"{CH_SURV['adjusted (metastatic sample, TP53)']['HR']:.2f} "
+  f"({CH_SURV['adjusted (metastatic sample, TP53)']['lo']:.2f}–"
+  f"{CH_SURV['adjusted (metastatic sample, TP53)']['hi']:.2f}) once a metastatic sample and <i>TP53</i> mutation are "
+  f"adjusted for — the same crude-to-adjusted collapse seen throughout this cohort, for the same reason. Every "
+  f"interval crosses or nearly crosses 1 after adjustment, so the reading across three cohorts is a modest excess "
+  f"hazard that none establishes, not a null."),
+P(f"<b>The MSK-CHORD time axis does not support a delayed-entry model, and we say so rather than fit one.</b> In this "
+  f"study\u2019s timelines day 0 is the <i>sequencing</i> date, and <tt>OS_MONTHS</tt> is measured from that same anchor "
+  f"rather than from diagnosis. Sample acquisition therefore sits before day 0 for most samples: of "
+  f"{CH_ANCHOR['n_negative_entry'] + CH_ANCHOR['n_zero_entry'] + CH_ANCHOR['n_positive_entry']:,} samples, "
+  f"{CH_ANCHOR['n_negative_entry']:,} have a negative entry time, a median of "
+  f"{abs(CH_ANCHOR['median_negative_entry_days']):.0f} days before sequencing among those "
+  f"{CH_ANCHOR['n_negative_entry']:,} alone; "
+  f"{CH_ANCHOR['n_zero_entry']:,} are exact day-0 ties — acquired and sequenced on the same day — and only "
+  f"{CH_ANCHOR['n_positive_entry']} are post-anchor specimens. Both halves of the clamp e<sub>j</sub> = max(0, "
+  f"e<sub>j</sub>) therefore do a defined thing: the negative entries precede the anchor survival is measured from, so "
+  f"no risk time precedes their entry and clamping discards nothing, while the few genuinely post-anchor entries keep "
+  f"their entry time and remain left truncated as usual. The fit is a delayed-entry model in form and a no-op in "
+  f"effect — adjusted HR {CH_SURV['adjusted (metastatic sample, TP53)']['HR']:.4f} clamped against "
+  f"{CH_ANCHOR['HR_adjusted_no_delayed_entry']:.4f} with no delayed entry at all. Re-anchoring to the first recorded "
+  f"diagnosis event is no repair either: that event precedes day 0 for "
+  f"{CH_ANCHOR['frac_first_diagnosis_before_anchor']:.1%} of patients (median "
+  f"{abs(CH_ANCHOR['median_first_diagnosis_day']):.0f} days), so it moves entry earlier, not later, and still "
+  f"produces no left truncation. A diagnosis-anchored model would need survival measured from diagnosis, which this "
+  f"study does not supply; <i>breast_msk_2018</i> does, which is why Eq. 11 applies there and not here. We previously "
+  f"reported a \u2018negative entry excluded\u2019 row (HR 1.56, 1.04–2.34, n = 1,408); it is withdrawn, because "
+  f"excluding negative entries does not impose a stricter rule on the same cohort but selects a different one — the "
+  f"samples sequenced on their day of acquisition — and its stronger estimate is a property of that selection."),
+]
 
 table([["Claim", "Naive analysis", "After correction", "Correction applied"],
        ["NF1–PPM1D co-occurrence", f"φ = {phi:.2f}, p = {p_orig:.3f}", "Single SV record; covered-set OR "
@@ -1054,27 +1299,139 @@ P(f"Part of that test has since been run, which narrows what this cohort can sti
   f"loss and a further {len(V - T - D)} rest on an SV call alone, whose functional consequence is undetermined; their cohort excluded "
   f"triple-negative and HER2+ disease, which is where the orthogonal layers and the subtype rates of Section 4.5 point; "
   f"and no prospective clinical trial has tested the combination in any of these groups."),
-P(f"Their mechanism also bears on a null result of ours. NF1 loss in luminal cells raised both MAPK and PI3K/AKT "
-  f"output, and MEK or ERK inhibition failed to reverse the resistance while AKT blockade succeeded, which implies the "
-  f"consequential signal in HR+ disease need not be the MAPK arm. Our TCGA signature reads only that arm: ten MAPK "
-  f"output genes, with no PI3K/AKT component. A flat result in LumA and LumB (Table 2) is therefore consistent with "
-  f"NF1 loss acting there through a pathway the signature does not measure, rather than with its having no effect. We "
-  f"did not test a PI3K/AKT signature, so this is an explanation the present data cannot distinguish from the "
-  f"alternative that luminal strata are simply too thin on NF1 events; it is stated as a hypothesis, not a finding."),
+P(f"<b>Two preclinical reports, pointing opposite ways.</b> Zheng et al. [37] report the converse of Lloyd et al.: in "
+  f"ER+ models, NF1-<i>low</i> tumours were <i>more</i> sensitive to CDK4/6 inhibition, where Lloyd's knockouts were "
+  f"resistant. The two are not straightforwardly reconcilable, and we do not attempt to adjudicate them. They differ "
+  f"along three axes that are confounded with one another, so no single comparison separates the causes. First, "
+  f"<b>dosage and zygosity</b>: engineered knockouts remove both alleles, whereas 'NF1-low' denotes reduced expression "
+  f"with the gene intact, and the clinical reality this cohort measures is neither. In METABRIC, where an orthogonal "
+  f"SNP6.0 platform resolves copy number, {Z_HEMI_TRUNC} of {Z_TRUNC} truncations ({Z_FRAC:.0%}) sit on a hemizygous "
+  f"segment, so most clinical NF1 loss is one-allele-plus-a-mutation, not a knockout. Second, <b>disease stage and "
+  f"treatment timing</b>: Lloyd's organoid came from a tumour already progressing on a CDK4/6 inhibitor, while "
+  f"sensitivity experiments start drug-naive, and resistance acquired under drug pressure need not be the same state as "
+  f"baseline NF1 deficiency. Third, <b>assay definition</b>: expression-defined 'NF1-low' and mutation-defined NF1-LoF "
+  f"select overlapping but distinct tumours, and our own data show the strata behave differently. Any of the three could "
+  f"explain the discrepancy, and this cohort cannot isolate them."),
+P(f"Our treatment-annotated data speak to the second axis. In the expanded MSK cohort, where therapy dates can be "
+  f"ordered against sample collection, NF1-LoF was present in "
+  f"{int(CDK_ALL['nf1_exposed'])}/{int(CDK_ALL['n_exposed'])} ({CDK_ALL['rate_exposed']:.2%}) samples taken after "
+  f"CDK4/6-inhibitor exposure against {int(CDK_ALL['nf1_naive'])}/{int(CDK_ALL['n_naive'])} "
+  f"({CDK_ALL['rate_naive']:.2%}) taken while still inhibitor-naive (OR {CDK_ALL['OR_exact']:.2f}, "
+  f"95% CI {CDK_ALL['lo95']:.2f}–{CDK_ALL['hi95']:.2f}, p = {CDK_ALL['p']:.2f}). Restricted to HR+/HER2− disease, the "
+  f"population in which these drugs are used, the contrast is "
+  f"{int(CDK_HR['nf1_exposed'])}/{int(CDK_HR['n_exposed'])} ({CDK_HR['rate_exposed']:.2%}) against "
+  f"{int(CDK_HR['nf1_naive'])}/{int(CDK_HR['n_naive'])} ({CDK_HR['rate_naive']:.2%}), OR {CDK_HR['OR_exact']:.2f} "
+  f"(95% CI {CDK_HR['lo95']:.2f}–{CDK_HR['hi95']:.2f}, p = {CDK_HR['p']:.3f}); within HR+/HER2− metastatic samples "
+  f"adjusted for panel, per-gene burden and prior endocrine therapy it is OR {CDK_ADJ.get('OR_exact', float('nan')):.2f} "
+  f"(95% CI {CDK_ADJ.get('lo95', float('nan')):.2f}–{CDK_ADJ.get('hi95', float('nan')):.2f}, "
+  f"p = {CDK_ADJ.get('p', float('nan')):.3f}). The direction is consistent with Lloyd et al., and the cohort is "
+  f"treatment-annotated rather than inferred, which is the gap Section 4.9 of the v1 analysis identified."),
+P(f"<b>What that test can and cannot conclude.</b> These are nominal p-values across three nested strata and are not "
+  f"corrected for having examined more than one; the HR+/HER2− restriction was pre-specified as the clinically relevant "
+  f"population, but the stratum-specific result should be read as the weakest of the three claims, not the headline. "
+  f"More importantly, the overall interval excludes a large jump of the kind seen for a true acquired-resistance marker "
+  f"— ESR1 mutation, tested by the identical construction on the same samples, gives OR {ESR1_CTL['OR']:.2f} "
+  f"(95% CI {ESR1_CTL['lo95']:.2f}–{ESR1_CTL['hi95']:.2f}) — while remaining compatible with a modest enrichment of "
+  f"roughly 1.5–2.5×. Exact conditional power for the overall test is "
+  + ", ".join(f"{int(float(k)*100)/100:g}× {float(CDK_ALL[f'power_theta_{k}']):.0%}"
+              for k in ("1.5", "2.0", "2.5", "3.0")) +
+  f". The ESR1 result establishes that the temporal-ordering pipeline recovers genuine acquired resistance when it is "
+  f"present; it does <i>not</i> establish power to detect a modest NF1 effect, and we do not read the NF1 result as a "
+  f"demonstrated null. The data lean weakly positive and exclude only the large effect."),
+P(f"<b>Confounding, collinearity and multiplicity.</b> Three checks qualify the stratified result. First, the "
+  f"adjustment that moves the estimate is prior endocrine therapy, not panel or burden: adding it alone takes the "
+  f"HR+/HER2− metastatic estimate from {CDK_STEPS['unadjusted']['OR']:.2f} to "
+  f"{CDK_STEPS['+ prior ET']['OR']:.2f}, whereas panel and burden together leave it at "
+  f"{CDK_STEPS['+ panel + burden']['OR']:.2f}. That movement is not, however, evidence of a confounding structure, "
+  f"and the four cells behind it say why: among inhibitor-naive samples the NF1-LoF rate barely differs by prior "
+  f"endocrine therapy ({CDK_CELLS['cdk0_et0']['nf1_lof']}/{CDK_CELLS['cdk0_et0']['n']} = "
+  f"{CDK_CELLS['cdk0_et0']['rate']:.1%} without, {CDK_CELLS['cdk0_et1']['nf1_lof']}/{CDK_CELLS['cdk0_et1']['n']} = "
+  f"{CDK_CELLS['cdk0_et1']['rate']:.1%} with), while among exposed samples the whole contrast rests on "
+  f"{CDK_CELLS['cdk1_et0']['nf1_lof']} events in the {CDK_CELLS['cdk1_et0']['n']} samples exposed to a CDK4/6 "
+  f"inhibitor without prior endocrine therapy ({CDK_CELLS['cdk1_et0']['rate']:.0%}) against "
+  f"{CDK_CELLS['cdk1_et1']['nf1_lof']}/{CDK_CELLS['cdk1_et1']['n']} ({CDK_CELLS['cdk1_et1']['rate']:.1%}) in those "
+  f"with it. Prior endocrine therapy has no association with NF1-LoF in its own right "
+  f"(OR {CDK_ET_ASSOC['crude_OR']:.2f}, p = {CDK_ET_ASSOC['crude_p']:.2f}; "
+  f"OR {CDK_ET_ASSOC['adjusted_for_exposure_OR']:.2f}, p = {CDK_ET_ASSOC['adjusted_p']:.2f} with the exposure term), "
+  f"so the adjusted estimate is moved by a cell of {CDK_ET_ASSOC['smallest_cell_n']} samples rather than by a "
+  f"confounder acting across the stratum, and should be read with that in mind. The two exposures are at least "
+  f"separable here (variance inflation {CDK_VIF['vif']['exposed_i']:.2f} for prior CDK4/6i and "
+  f"{CDK_VIF['vif']['prior_et']:.2f} for prior endocrine therapy, φ = {CDK_VIF['phi_cdk_vs_et']:+.2f}). Second, with "
+  f"only {CDK_FIRTH['n_exposed_events']} NF1 events among exposed samples, small-sample bias is a live concern; a "
+  f"Firth penalized-likelihood fit gives OR {CDK_FIRTH['OR']:.2f} "
+  f"(95% CI {CDK_FIRTH['lo95']:.2f}–{CDK_FIRTH['hi95']:.2f}), essentially unchanged from maximum likelihood, so "
+  f"separation is not what produces this estimate — though Firth corrects separation bias and not the leverage of a "
+  f"sparse cell, so it does not answer the point above. Third, and most importantly, the result does not clearly "
+  f"survive multiplicity. Correcting one row per stratum ({CDK_N_ROWS_BH} rows: all breast, HR+/HER2−, and the "
+  f"adjusted HR+/HER2− metastatic model) gives q = {CDK_Q_HR:.3f} for HR+/HER2− and "
+  f"q = {CDK_Q_ADJ:.3f} for the adjusted metastatic estimate quoted above; correcting all "
+  f"{CDK_N_ROWS_ALL} reported rows gives q = {CDK_BH_SENS.get('q_all_rows', float('nan')):.3f} and "
+  f"q = {CDK_Q_ADJ_ALL:.3f} respectively. The stratum-specific q attaches to the HR+/HER2− row, whose exposed "
+  f"samples are {CDK_MET_EXP:.0%} metastatic against {CDK_MET_NAI:.0%} of the naive ones — the imbalance the "
+  f"adjusted model exists to address — and no correction leaves the adjusted estimate below 0.05. We therefore treat "
+  f"the stratified finding as a signal worth testing, not as an established association."),
+P(f"One further check bears on whether the comparator is clean. The {CDK_NTR['n']} samples with no treatment record "
+  f"at all were held out rather than counted as inhibitor-naive. Their NF1-LoF rate is {CDK_NTR['rate']:.2%} "
+  f"({CDK_NTR['nf1_lof']} of {CDK_NTR['n']}), nearer the post-exposure rate ({CDK_NTR['exposed_rate']:.2%}) than the "
+  f"naive one ({CDK_NTR['naive_rate']:.2%}) as a point estimate, but its exact 95% interval "
+  f"({CDK_NTR['ci95_exact'][0]:.2%}–{CDK_NTR['ci95_exact'][1]:.2%}) contains both, so {CDK_NTR['n']} samples cannot "
+  f"establish that the missingness is informative. They are held out because their timing is unknown, which is the "
+  f"conservative choice whichever rate they truly resemble."),
+P(f"<b>A null we previously over-explained.</b> In the baseline analysis we suggested that the flat MAPK signature in "
+  f"luminal tumours might reflect NF1 loss acting through PI3K/AKT, the arm our signature does not read. We withdraw "
+  f"that explanation, and we report the whole of what the single pre-specified Hallmark PI3K/AKT/mTOR signature gave, "
+  f"not only the stratum that supports withdrawing it. In the stratum where the explanation was invoked, TCGA LumA, "
+  f"the signature is flat: Δ = {TC_LUMA_PI3K.delta_med:+.3f} Z (p = {TC_LUMA_PI3K.p_val:.2f}, "
+  f"BH q = {TC_LUMA_PI3K.q_val_BH:.2f}, n = {int(TC_LUMA_PI3K.n_lof)} against {int(TC_LUMA_PI3K.n_wt)}), as it is in "
+  f"METABRIC LumA (Δ = {MB_LUMA_PI3K.delta_med:+.3f}, p = {MB_LUMA_PI3K.p_val:.2f}, "
+  f"BH q = {MB_LUMA_PI3K.q_val_BH:.2f}, n = {int(MB_LUMA_PI3K.n_lof)} against {int(MB_LUMA_PI3K.n_wt)}). Four other "
+  f"comparisons were nominally positive and are reported here for completeness: TCGA overall "
+  f"Δ = {TC_ALL_PI3K.delta_med:+.3f} (p = {TC_ALL_PI3K.p_val:.3f}, uncorrected), METABRIC overall "
+  f"Δ = {MB_ALL_PI3K.delta_med:+.3f} (p = {MB_ALL_PI3K.p_val:.3f}, uncorrected), METABRIC ER+ "
+  f"Δ = {MB_ERPOS_PI3K.delta_med:+.3f} (p = {MB_ERPOS_PI3K.p_val:.3f}, BH q = {MB_ERPOS_PI3K.q_val_BH:.2f}, "
+  f"n = {int(MB_ERPOS_PI3K.n_lof)} against {int(MB_ERPOS_PI3K.n_wt)}) and METABRIC HER2− "
+  f"Δ = {MB_HER2NEG_PI3K.delta_med:+.3f} (p = {MB_HER2NEG_PI3K.p_val:.4f}, "
+  f"BH q = {MB_HER2NEG_PI3K.q_val_BH:.2f}, n = {int(MB_HER2NEG_PI3K.n_lof)} against "
+  f"{int(MB_HER2NEG_PI3K.n_wt)}). The reading we take is therefore narrower than a flat null and narrower than a "
+  f"finding: the PI3K/AKT signature is nominal in the overall, ER+ and HER2− subsets, absent in LumA where the "
+  f"explanation placed it, and null after Benjamini–Hochberg correction in every stratified family "
+  f"(q ≥ {PI3K_QMIN:.2f}). The two overall comparisons are uncorrected single tests and the ER+ and HER2− subsets "
+  f"largely contain the same tumours, so these are not four independent signals. None of them rescues the original "
+  f"explanation, which was a hypothesis chosen to fit a null in a stratum where the arm it invoked is flat; but "
+  f"suppressing them would be the error this manuscript exists to document. The MAPK signature itself is flat in "
+  f"LumA in both cohorts — TCGA "
+  f"Δ = {TC_LUMA10.delta_med:+.3f} (p = {TC_LUMA10.p_val:.2f}, n = {int(TC_LUMA10.n_lof)}) and METABRIC "
+  f"Δ = {MB_LUMA10.delta_med:+.3f} (p = {MB_LUMA10.p_val:.2f}, n = {int(MB_LUMA10.n_lof)} against "
+  f"{int(MB_LUMA10.n_wt)}) — and dropping CCND1, whose expression responds to CDK4/6 biology directly, does not "
+  f"change it (METABRIC nine-gene Δ = {MB_LUMA9.delta_med:+.3f}, p = {MB_LUMA9.p_val:.2f}). The cohort-wide MAPK "
+  f"signal in TCGA does strengthen when CCND1 is dropped (p = {TC_ALL10.p_val:.3f} to "
+  f"p = {TC_ALL9.p_val:.3f}), so the ten-gene score is if anything conservative. The honest reading of the luminal "
+  f"null is the dull one: {int(TC_LUMA10.n_lof)} and {int(MB_LUMA10.n_lof)} NF1 events in the LumA strata are too few "
+  f"to exclude a modest shift, and no pathway-switching story is needed to account for a result that thin."),
 P(f"<b>Feasibility.</b> Whatever the biology, a trial has to enrol. The subgroup this cohort most supports — HR+/HER2−, "
   f"NF1-LoF, with a metastatic sample — is {n_elig} patients, {f_elig:.1%} of {N_P:,}. That is the scale of the problem "
   f"rather than an estimate of accrual, since these are sequenced patients at one centre over years, but the direction is "
   f"corroborated: ComboMATCH EAY191-N2, which randomised NF1-altered HR+ metastatic breast cancer to fulvestrant with or "
   f"without binimetinib, was terminated for slow accrual [35]. An NF1-selected breast trial has therefore already failed to "
   f"fill once. This argues for the preclinical step before the clinical one — testing RAS(ON) inhibition with endocrine "
-  f"therapy and CDK4/6 blockade in NF1-deficient models, comparing biallelic with heterozygous loss, since zygosity is the "
-  f"axis this cohort cannot resolve and the one Section 4.3 shows is mostly unknown — and, if a trial follows, for a "
+  f"therapy and CDK4/6 blockade in NF1-deficient models, comparing biallelic with heterozygous loss, since METABRIC "
+  f"indicates most clinical NF1 truncation carries a hemizygous second allele ({Z_FRAC:.0%} of {Z_TRUNC}) rather than "
+  f"the complete loss that engineered knockouts model — and, if a trial follows, for a "
   f"basket design across receptor subtypes or one nested in an existing platform rather than a standalone NF1-selected study."),
 P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, Table 2) qualify that hypothesis in two "
   "ways. The pattern of dependency across paralogs is the more encouraging of them: raised reliance on HRAS and NRAS "
   "while KRAS is untouched is what loss of a GAP acting on all three should produce, and it argues for a multi-selective "
   "RAS(ON) inhibitor over a KRAS-selective agent, which would leave the other two paralogs carrying flux. The subtype is "
-  f"the harder finding. Both layers point to Basal-like and triple-negative disease, whereas the MSK-IMPACT associations "
+  f"the harder finding, and we now state it layer by layer rather than as a single verdict. The transcriptomic shift in "
+  f"TCGA is confined to Basal-like tumours (Table 2); the DepMap dependency pattern is not subtype-resolved at all, its "
+  f"paralog contrasts carry FDR q-values no smaller than 0.12 on low absolute medians, and its one HER2+ line (HCC202) "
+  f"cuts across any Basal-like reading; METABRIC's IC10, the cluster closest to a Basal-like grouping, shows nothing "
+  f"(Δ = " + f"{MB_IC10.delta_med:+.3f}" + f", p = {MB_IC10.p_val:.2f}, n = {int(MB_IC10.n_lof)} NF1 events); and the "
+  f"metastatic MBC Project cohort retains only {MP_RNA_LOF} NF1-LoF samples with RNA, below the pre-specified "
+  f"n \u2265 {MP_MIN_FORMAL} threshold for formal testing, which is "
+  f"underpowered directional corroboration and no more. So one layer points to Basal-like disease and the others are "
+  f"silent or unresolved; the earlier claim that both layers agreed on Basal-like and triple-negative disease "
+  f"overstated a single result. The MSK-IMPACT associations "
   f"above, TP53 co-occurrence and ESR1 exclusivity, were drawn within HR+ tumours. That disagreement is weaker than it "
   f"looks, and largely an artefact of where we looked: the cohort was assembled to study endocrine resistance and is "
   f"{hr_frac_pos:.0%} HR+ ({hr_n['Positive']:,} against {hr_n['Negative']} HR-negative patients), so it supports "
@@ -1086,19 +1443,42 @@ P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, 
   f"({sub_tab.loc['HR+/HER2−', 'rate']:.1%}) by little. Pooling the two HR-negative subtypes would overstate the "
   f"agreement. What the orthogonal layers add is the step the panel data cannot reach, "
   f"that in Basal-like tumours the loss visibly raises pathway output. Whether HR+ tumours hold that output down through "
-  f"other routes, carry that output on the PI3K/AKT arm our signature does not measure [32], or simply hold too few NF1 "
-  f"events in the luminal strata to show a shift, is testable and untested. Neither layer is large enough to settle the "
-  f"question alone.", "body"),
-P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and zygosity is inferred from a "
-  "purity-free descriptor. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
+  f"other routes or simply hold too few NF1 events in the luminal strata to show a shift remains open; the PI3K/AKT "
+  f"explanation we once offered for this is withdrawn, having been measured and found flat as well. Neither layer is "
+  f"large enough to settle the question alone.", "body"),
+P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and in the panel cohorts zygosity "
+  "is inferred from a purity-free descriptor; METABRIC's array platform resolves it directly (Section 4.3), which is why "
+  "the zygosity conclusion rests on that cohort rather than this one. SV event keys rely on identical breakpoint annotations; one alias-labelled event (SPOP–PHB/PHB1) "
   "was found and handled, but differently annotated records of one event would escape collapse. The burden covariate is a count on panels of different size, partly absorbed by the panel fixed "
-  "effects. No treatment history is available, so endocrine resistance is inferred and we cannot identify the "
-  "post-CDK4/6-inhibitor setting in which the preclinical evidence [32] applies. Receptor subtype is taken from the "
+  "effects. In the v1 cohort no treatment history is available, so endocrine resistance is inferred there; the expanded "
+  "MSK cohort supplies dated therapy records and is used for the post-CDK4/6-inhibitor comparison with the preclinical "
+  "evidence [32], but its timelines capture MSK-delivered care only, so therapy given elsewhere is invisible and the "
+  "samples with no treatment record are held out rather than counted as inhibitor-naive. Exposure is defined relative to "
+  "sample collection; outcomes on therapy started after sequencing are not modelled, because doing so from these fields "
+  "would be immortal-time biased. Receptor subtype is taken from the "
   "patient-level clinical review, and the HER2+ subgroups are small. The comparison literature derives from "
   "the same cohort. No drug-response data were analysed.")]
 
 story += [P("Data and code availability", "h1"),
-P("All input data are public (cBioPortal, breast_msk_2018). The analysis notebook (<i>NF1 Indirect RAS Activation and "
+P(f"All input data are public. The baseline cohort is cBioPortal <i>breast_msk_2018</i>. The v2 analysis adds three "
+  f"further public cohorts: METABRIC (<i>brca_metabric</i>), the expanded MSK cohort MSK-CHORD "
+  f"(<i>msk_chord_2024</i>, released under CC BY-NC-ND 4.0 per the study's own meta_study.txt, with commercial use "
+  f"directed to the issuing institution), and The Metastatic Breast Cancer Project "
+  f"(<i>brca_mbcproject_2022</i>, provisional and for research use only). For the three v2 cohorts, raw downloads are "
+  f"kept in a local git-ignored cache; only aggregate tables are published, and no patient-level row or identifier "
+  f"from them is committed to the repository, deposited, or printed in these documents. The v1 cohort is the "
+  f"exception and deliberately so: the public <i>breast_msk_2018</i> portal bundle, which carries one row per sample "
+  f"with its cBioPortal sample identifier, is retained unchanged so that every v1 number can be "
+  f"recomputed from the same files the original analysis read. Three archived 2022 course notebooks — "
+  f"<i>Final Project BC.ipynb</i>, <i>Final Project Continued Work.ipynb</i> and an earlier naive screening workflow "
+  f"on the same cohort — are the other exception: their stored outputs print identifiers from that same public bundle "
+  f"and are kept byte-for-byte as the record of what the coursework did, so the repository's identifier scan exempts "
+  f"those three by name and covers every other notebook. Both exceptions concern the same public, de-identified "
+  f"cohort; neither involves a v2 cohort. "
+  f"<i>msk_chord_2024</i> overlaps <i>breast_msk_2018</i> "
+  f"substantially ({CH_OVERLAP['shared_patients']:,} of {CH_OVERLAP['v1_patients']:,} v1 patients, "
+  f"{CH_OVERLAP['fraction_of_v1_present']:.1%}); the two are reported separately and are never pooled, and the overlap "
+  f"itself was computed locally from identifier sets without writing any identifier to a tracked file. The analysis notebook (<i>NF1 Indirect RAS Activation and "
   "Daraxonrasib.ipynb</i>), its independent reviews, the official panel gene lists (<i>misc_data/</i>), and the script "
   "that regenerates every number, figure and equation in this "
   "manuscript (<i>preprint/build_compbio.py</i>) are at https://github.com/mentatpsi/RandomizedCancerGenomics. "
@@ -1123,8 +1503,8 @@ refs = [
  "Gao J, et al. Integrative analysis of complex cancer genomics and clinical profiles using the cBioPortal. <i>Sci Signal</i>. 2013;6:pl1.",
  "Canisius S, Martens JWM, Wessels LFA. A novel independence test for somatic alterations in cancer shows that biology drives mutual exclusivity but chance explains most co-occurrence. <i>Genome Biol</i>. 2016;17:261.",
  "Holderfield M, et al. Concurrent inhibition of oncogenic and wild-type RAS-GTP for cancer therapy. <i>Nature</i>. 2024;629:919–926.",
- "Jiang J, et al. Translational and therapeutic evaluation of RAS-GTP inhibition by RMC-6236 in RAS-driven cancers. <i>Cancer Discov</i>. 2024;14:994–1017.",
- "O'Reilly EM, Wainberg ZA, Hendifar AE, et al.; RASolute 302 Trial Investigators. Daraxonrasib or chemotherapy in previously treated metastatic pancreatic cancer. <i>N Engl J Med</i>. 2026. doi:10.1056/NEJMoa2605555.",
+ "Jiang J, et al. Translational and therapeutic evaluation of RAS-GTP inhibition by RMC-6236 in RAS-driven cancers. <i>Cancer Discov</i>. 2024;14:994–1017. Correction in: <i>Cancer Discov</i>. 2025. doi:10.1158/2159-8290.CD-25-1519.",
+ "O'Reilly EM, Wainberg ZA, Hendifar AE, et al.; RASolute 302 Trial Investigators. Daraxonrasib or chemotherapy in previously treated metastatic pancreatic cancer. <i>N Engl J Med</i>. 2026;395(4):325–337. doi:10.1056/NEJMoa2605555.",
  "US Food and Drug Administration. FDA approves daraxonrasib for metastatic pancreatic adenocarcinoma. 26 August 2026.",
  "Ratner N, Miller SJ. A RASopathy gene commonly mutated in cancer: the neurofibromatosis type 1 tumour suppressor. <i>Nat Rev Cancer</i>. 2015;15:290–301.",
  "Razavi P, et al. The genomic landscape of endocrine-resistant advanced breast cancers. <i>Cancer Cell</i>. 2018;34:427–438.",
@@ -1135,9 +1515,9 @@ refs = [
  "Andersen PK, Gill RD. Cox's regression model for counting processes: a large sample study. <i>Ann Stat</i>. 1982;10:1100–1120.",
  "Virtanen P, et al. SciPy 1.0: fundamental algorithms for scientific computing in Python. <i>Nat Methods</i>. 2020;17:261–272.",
  "Seabold S, Perktold J. statsmodels: econometric and statistical modeling with Python. <i>Proc 9th Python in Science Conf</i>. 2010:92–96. doi:10.25080/Majora-92bf1922-011.",
- "Bai RY, Xu M, Lu Y, Liu J, Staedtke V. Pan-RAS inhibitor RMC-7977 is efficacious in treating NF1-related tumors. <i>Neuro-Oncol Adv</i>. 2025. doi:10.1093/noajnl/vdaf065.",
+ "Bai RY, Xu M, Lu Y, Liu J, Staedtke V. Pan-RAS inhibitor RMC-7977 is efficacious in treating NF1-related tumors. <i>Neuro-Oncol Adv</i>. 2025;7:vdaf065. doi:10.1093/noajnl/vdaf065.",
  "Aronchik I, et al. Acquired resistance to the RAS(ON) multi-selective inhibitor daraxonrasib guides rational combination therapy strategies in pancreatic cancer. <i>Nat Med</i>. 2026.",
- "Wisinski KB, et al. Trametinib in NF1- and GNA11/GNAQ-mutated tumors: NCI-MATCH (EAY131) subprotocols S1 and S2. <i>JCO Precis Oncol</i>. 2023 (PMID 37053535).",
+ "Wisinski KB, et al. Trametinib in NF1- and GNA11/GNAQ-mutated tumors: NCI-MATCH (EAY131) subprotocols S1 and S2. <i>JCO Precis Oncol</i>. 2023;7:e2200421. doi:10.1200/PO.22.00421.",
  "Zheng ZY, et al. Neurofibromin is an estrogen receptor-α transcriptional co-repressor in breast cancer. <i>Cancer Cell</i>. 2020;37:387–402.",
  "Cochran WG. Some methods for strengthening the common χ<super>2</super> tests. <i>Biometrics</i>. 1954;10:417–451.",
  "Andersen PK, Borgan Ø, Gill RD, Keiding N. <i>Statistical Models Based on Counting Processes</i>. New York: Springer; 1993.",
@@ -1150,10 +1530,11 @@ refs = [
  "Dempster JM, Boyle I, Vazquez F, et al. Chronos: a cell population dynamics model of CRISPR experiments that improves inference of gene fitness effects. <i>Genome Biol</i>. 2021;22:343.",
  "Pedregosa F, et al. Scikit-learn: machine learning in Python. <i>J Mach Learn Res</i>. 2011;12:2825–2830.",
  "Lloyd MR, Chica-Parrado R, Weipert CM, et al. A bedside-to-bench translational analysis of NF1 alterations and CDK4/6 inhibitor resistance in hormone receptor-positive metastatic breast cancer. <i>eBioMedicine</i>. 2025;118:105828. doi:10.1016/j.ebiom.2025.105828.",
- "ESMO Guidelines Committee. ESMO Guidelines Express Update: daraxonrasib in metastatic pancreatic ductal adenocarcinoma (2026); and RASolute 302 genotype subgroup analysis, ESMO Congress 2026.",
+ "Conroy T, Ducreux M; ESMO Guidelines Committee. ESMO Clinical Practice Guideline Express Update on daraxonrasib in the treatment of metastatic pancreatic cancer. <i>Ann Oncol</i>. 2026;37(11):1463–1466. doi:10.1016/j.annonc.2026.08.003.",
  "Pearson A, et al. Inactivating NF1 mutations are enriched in advanced breast cancer and contribute to endocrine therapy resistance. <i>Clin Cancer Res</i>. 2020;26:608–622.",
  "ComboMATCH EAY191-N2: fulvestrant with or without binimetinib in NF1-altered HR+ metastatic breast cancer. ClinicalTrials.gov NCT05554354 (terminated for slow accrual, 2025).",
  "Nichols RJ, et al. RAS nucleotide cycling underlies the SHP2 phosphatase dependence of mutant BRAF-, NF1- and RAS-driven cancers. <i>Nat Cell Biol</i>. 2018;20:1064–1073.",
+ "Zheng ZY, Chen A, Jaehnig EJ, et al. NF1-depleted ER+ breast cancers are differentially sensitive to CDK4/6 inhibitors. <i>Sci Transl Med</i>. 2025;17(813):eadq5492. doi:10.1126/scitranslmed.adq5492.",
 ]
 story.append(P("References", "h1"))
 for i, r in enumerate(refs, 1):
@@ -1179,8 +1560,13 @@ print("power:", dict(zip(thetas, pw)))
 # =============================================================================================
 OUT2 = os.path.join(HERE, "NF1_RAS_Clinical_Summary.pdf")
 CS = {k: v for k, v in S.items()}
-CS["sumbody"] = ParagraphStyle("sb", parent=base, fontSize=11, leading=15, alignment=TA_LEFT, spaceAfter=8)
-CS["lead"] = ParagraphStyle("ld", parent=CS["sumbody"], fontSize=11.5, leading=16, spaceAfter=10)
+# Two pages is a design constraint for this document, not an accident: it is the version a
+# clinical reader is handed. The v2 review added the BH sensitivity and the corrected
+# subtype-ordering comparison, which cost about five lines, so the leading and paragraph
+# spacing are tightened slightly rather than dropping either. The build asserts the page
+# count below, so a future addition fails loudly instead of silently spilling.
+CS["sumbody"] = ParagraphStyle("sb", parent=base, fontSize=11, leading=14.2, alignment=TA_LEFT, spaceAfter=7)
+CS["lead"] = ParagraphStyle("ld", parent=CS["sumbody"], fontSize=11.5, leading=15.2, spaceAfter=9)
 CS["warn"] = ParagraphStyle("wn", parent=base, fontName="TNR-BI", fontSize=10, leading=13, alignment=TA_LEFT,
                             leftIndent=10, rightIndent=10, spaceBefore=4, spaceAfter=10)
 Q = lambda t, s="sumbody": Paragraph(t, CS[s])
@@ -1206,21 +1592,48 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
          f"<i>ESR1</i> missense mutation among {n_hrm} HR+ patients with a metastatic sample — the profile of "
          f"endocrine-resistant disease. NF1 loss was not independently associated with overall survival "
          f"(adjusted HR {HR_adj:.2f}, 95% CI {HR_ci[0]:.2f}–{HR_ci[1]:.2f}, on {n_death_lof} deaths among "
-         f"{n_lof_sv} carriers, so this is underpowered rather than reassuring)."),
+         f"{n_lof_sv} carriers, so this is underpowered rather than reassuring). METABRIC and MSK-CHORD point the "
+         f"same way slightly more strongly (adjusted HR {MB_SURV[('OS','adjusted')]['HR']:.2f} and "
+         f"{CH_SURV['adjusted (metastatic sample, TP53)']['HR']:.2f}), with every interval crossing 1; see §4.7."),
        Q(f"Rates by receptor subtype were " + "; ".join(
             f"{s_} {pct(r.rate)}" for s_, r in sub_tab.iterrows()) +
          f". The highest rate is in HR−/HER2+ tumours, on only {int(sub_tab.loc['HR−/HER2+', 'n'])} patients, so it "
-         f"should not be read as a finding. Outside this cohort, TCGA transcriptomes and DepMap CRISPR screens both "
-         f"point instead towards Basal-like / triple-negative disease, where NF1-deficient tumours show raised RAS/MAPK "
-         f"output and NF1-deficient cell lines depend more on <i>HRAS</i> and <i>NRAS</i> — but not <i>KRAS</i>, which "
-         f"argues for a multi-selective rather than KRAS-selective agent. Those analyses rest on "
-         f"{int(o_basal.n_lof)} tumours and {OD['n_nf1_deficient']} cell lines respectively."),
-       Q(f"<b>What is already established, and by whom.</b> This is no longer an untested idea in HR+ disease. Lloyd et "
+         f"should not be read as a finding. In the much larger MSK-CHORD cohort ({CH_N:,} samples) the same subtype is "
+         f"highest ({CH_SUB_TOP}, {CH_SUB_TOP_RATE:.1%}) and the same one lowest ({CH_SUB_BOT}, "
+         f"{CH_SUB_BOT_RATE:.1%}); the middle two swap, {CH_SUB_MID_GAP:.1f} points apart. Outside MSK, TCGA "
+         f"transcriptomes show raised RAS/MAPK output in NF1-deficient "
+         f"tumours that is confined to Basal-like disease ({int(o_basal.n_lof)} tumours), while DepMap CRISPR screens "
+         f"suggest NF1-deficient cell lines depend more on <i>HRAS</i> and <i>NRAS</i> — but not <i>KRAS</i>, which "
+         f"argues for a multi-selective rather than KRAS-selective agent ({OD['n_nf1_deficient']} cell lines, q ≥ {o_dep_q:.2f}, not "
+         f"resolved by subtype). We previously described both as pointing to Basal-like disease; that was one result, "
+         f"not two. METABRIC's nearest Basal-like grouping shows nothing "
+         f"(n = {int(MB_IC10.n_lof)} NF1 events, p = {MB_IC10.p_val:.2f})."),
+       Q(f"<b>What has been tested so far, and by whom.</b> This is no longer an untested idea in HR+ disease. Lloyd et "
          f"al. (<i>eBioMedicine</i> 2025) knocked NF1 out of MCF7 and T47D cells and studied an NF1-mutant HR+/HER2− "
          f"organoid taken after progression on a CDK4/6 inhibitor. NF1 loss drove both MAPK and PI3K signalling and "
          f"reduced CDK4/6-inhibitor sensitivity; blocking RAS or AKT reversed it, while blocking MEK or ERK did not. "
          f"The implication is that RAS(ON) inhibition belongs in combination — with endocrine therapy and CDK4/6 "
          f"blockade — not as monotherapy."),
+       Q(f"<b>But the preclinical picture is not settled.</b> Zheng et al. (<i>Sci Transl Med</i> 2025) report the "
+         f"opposite direction: in ER+ models, NF1-<i>low</i> tumours were <i>more</i> sensitive to CDK4/6 inhibition. "
+         f"The two studies differ in three ways at once — complete gene knockout versus reduced expression, drug-naive "
+         f"versus already-progressing disease, and expression-defined versus mutation-defined NF1 loss — so neither "
+         f"this cohort nor any single experiment separates the explanations. Clinically, the relevant point is that "
+         f"most NF1 loss in patients is not a knockout: in METABRIC, where the copy-number platform can see it, "
+         f"{Z_FRAC:.0%} of NF1 truncations sit alongside loss of the second copy, which is a different state from "
+         f"either model system."),
+       Q(f"<b>What our treatment-annotated data add.</b> Where therapy dates can be ordered against each sample's "
+         f"collection date, NF1 loss was present in {CDK_ALL['rate_exposed']:.1%} of samples taken after "
+         f"CDK4/6-inhibitor exposure against {CDK_ALL['rate_naive']:.1%} of inhibitor-naive samples "
+         f"(odds ratio {CDK_ALL['OR_exact']:.2f}, 95% CI {CDK_ALL['lo95']:.2f}–{CDK_ALL['hi95']:.2f}); in HR+/HER2− "
+         f"disease, {CDK_HR['rate_exposed']:.1%} against {CDK_HR['rate_naive']:.1%} "
+         f"({CDK_HR['OR_exact']:.2f}, {CDK_HR['lo95']:.2f}–{CDK_HR['hi95']:.2f}). The direction agrees with Lloyd et "
+         f"al., but the counts are small and the result does not clearly survive correction: q = {CDK_Q_HR:.3f} "
+         f"correcting one row per stratum, {CDK_BH_SENS.get('q_all_rows', float('nan')):.3f} correcting every "
+         f"reported row, and above 0.05 either way (q = {CDK_Q_ADJ:.2f} and {CDK_Q_ADJ_ALL:.2f}) once the estimate "
+         f"allows for exposed samples being far more often metastatic. The data exclude an effect as large as that "
+         f"for ESR1 mutation while remaining consistent with a modest one: suggestive, not established, and not on "
+         f"its own evidence that NF1 loss causes resistance."),
        Q(f"The cautions are equally concrete. Selecting on NF1 alone has already disappointed: NF1-selected trametinib "
          f"produced a 4.3% response rate in NCI-MATCH. NF1 truncations have appeared as acquired resistance on "
          f"daraxonrasib in pancreatic cancer, so NF1 loss may be an escape route as well as a vulnerability. More than "
@@ -1233,18 +1646,22 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
        Q(f"<b>What this does not show.</b> We analysed no drug-response data, so nothing here speaks to efficacy. "
          f"Panel sequencing cannot see non-genetic NF1 silencing, and it rarely resolves zygosity: only {n_biallelic} "
          f"of the {len(L)} carriers have direct evidence that both copies are lost, and {len(V - T - D)} rest on a "
-         f"structural-variant call whose functional consequence is undetermined. Whether a single heterozygous "
-         f"truncation behaves like the engineered knockouts used in the preclinical work is unknown, and it is the question "
-         f"that matters most for selecting patients. Treatment history is unavailable, so endocrine resistance is "
-         f"inferred rather than observed."),
+         f"structural-variant call whose functional consequence is undetermined. That figure measures the assay, not "
+         f"the disease — in METABRIC, where an array platform resolves copy number genome-wide, {Z_HEMI_TRUNC} of "
+         f"{Z_TRUNC} truncations ({Z_FRAC:.0%}) are accompanied by loss of the second copy. Whether that state behaves "
+         f"like the engineered knockouts used in the preclinical work is still unknown, and it is the question that "
+         f"matters most for selecting patients. In the original cohort no treatment history is available, so endocrine "
+         f"resistance is inferred there rather than observed; the treatment-annotated cohort records only therapy "
+         f"delivered at that centre, so care given elsewhere is invisible."),
        Q(f"<b>Bottom line.</b> NF1 loss defines a small, RAS-mutation-negative breast cancer population with a coherent "
-         f"biological rationale for RAS(ON) inhibition and genuine preclinical support in HR+ disease, in combination "
+         f"biological rationale for RAS(ON) inhibition and contested preclinical support in HR+ disease, in combination "
          f"rather than alone. It remains a hypothesis to test, not a treatment option, and the useful next step is "
-         f"preclinical: comparing biallelic with heterozygous NF1 loss in models, which is the distinction this kind of "
-         f"data cannot make."),
+         f"preclinical: comparing complete with partial NF1 loss in models, matched to the state most patients "
+         f"actually carry — a truncation alongside loss of the second copy — rather than to a full knockout."),
        Q(f"<b>Full methods and results.</b> Event-level deduplication and panel-aware analysis of indirect RAS-pathway "
          f"activation in targeted tumour sequencing. Code and data: "
-         f"https://github.com/mentatpsi/RandomizedCancerGenomics. {orthogonal.availability_text()}", "cap")]
+         f"https://github.com/mentatpsi/RandomizedCancerGenomics. "
+         f"{orthogonal.availability_text(compact=True)}", "cap")]
 
 def footer2(c, d_):
     c.saveState(); c.setFont("TNR-I", 8.5); c.setFillColorRGB(.3, .3, .3)
@@ -1257,4 +1674,22 @@ doc2 = BaseDocTemplate(OUT2, pagesize=letter, leftMargin=inch, rightMargin=inch,
 doc2.addPageTemplates([PageTemplate(id="p", frames=[Frame(doc2.leftMargin, doc2.bottomMargin, doc2.width, doc2.height, id="f")],
                                     onPage=footer2)])
 doc2.build(s2)
-print("wrote", OUT2)
+# The clinical summary is specified as a two-page handout; silently spilling onto a third page
+# would change what a clinical reader actually receives, so the build refuses to pass it.
+_n2 = page_count(OUT2) if page_count else None
+if _n2 is not None:
+    assert _n2 <= 2, (f"clinical summary is {_n2} pages: it is specified as a two-page handout. "
+                      f"Shorten the body or tighten CS['sumbody'] leading; do not drop a result.")
+print("wrote", OUT2, f"({_n2} pages)" if _n2 else "")
+
+# ---- 5. keep the README's verification log in sync with results/ ---------------------------
+# Same single-source-of-truth rule as the PDFs: the README table is generated, never typed.
+import build_readme_log as _rl
+
+_changed = _rl.write_readme(_rl.generated_block())
+print(f"README verification log: {len([r for r in _rl.rows if r])} rows "
+      f"({'updated' if _changed else 'already in sync'})")
+if _rl.omitted:
+    print(f"  OMITTED {len(_rl.omitted)} log item(s) with no source file on disk:")
+    for _o in _rl.omitted:
+        print(f"    - {_o}")

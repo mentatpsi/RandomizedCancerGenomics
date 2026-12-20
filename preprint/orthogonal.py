@@ -81,7 +81,15 @@ def paragraph_text() -> str:
     )
 
 
-def availability_text() -> str:
+def availability_text(compact: bool = False) -> str:
+    """Data-availability sentence. compact=True is the clinical summary's two-page variant:
+    same facts, fewer words, so the caption does not spill onto a third page."""
+    if compact:
+        return (
+            f"Orthogonal TCGA BRCA and DepMap 24Q4 validation: <i>{NOTEBOOK}</i>, tables in "
+            f"<i>results/orthogonal_*.csv</i>. Zenodo concept DOI https://doi.org/{ZENODO_DOI}, "
+            f"covering all versions."
+        )
     return (
         f"The orthogonal TCGA BRCA and DepMap 24Q4 validation is in <i>{NOTEBOOK}</i>, with result tables in "
         f"<i>results/orthogonal_*.csv</i> and cohort details in <i>results/orthogonal_metadata.json</i>. "
