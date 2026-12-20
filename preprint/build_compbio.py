@@ -1669,8 +1669,8 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
        Q(f"<b>Bottom line.</b> NF1 loss defines a small, RAS-mutation-negative breast cancer population with a coherent "
          f"biological rationale for RAS(ON) inhibition and contested preclinical support in HR+ disease, in combination "
          f"rather than alone. It remains a hypothesis to test, not a treatment option, and the useful next step is "
-         f"preclinical: comparing complete with partial NF1 loss in models, matched to the state most patients "
-         f"actually carry — a truncation alongside loss of the second copy — rather than to a full knockout."),
+         f"preclinical: comparing complete, unphased two-hit, and hemizygous-only NF1 loss in models, matched to the "
+         f"state most NF1-truncated tumours actually carry rather than to a full knockout."),
        Q(f"<b>Full methods and results.</b> Event-level deduplication and panel-aware analysis of indirect RAS-pathway "
          f"activation in targeted tumour sequencing. Code and aggregate results (plus v1 cohort): "
          f"https://github.com/mentatpsi/RandomizedCancerGenomics. "
