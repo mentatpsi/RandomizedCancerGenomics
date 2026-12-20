@@ -681,7 +681,10 @@ S = {"title": ParagraphStyle("t", parent=base, fontName="TNR-B", fontSize=15.5, 
      "abs": ParagraphStyle("abs", parent=base, fontSize=10, leading=13, leftIndent=24, rightIndent=24),
      "body": base,
      "cap": ParagraphStyle("c", parent=base, fontSize=9, leading=11.5, spaceAfter=10),
-     "ref": ParagraphStyle("r", parent=base, fontSize=9, leading=11.5, leftIndent=14, firstLineIndent=-14, alignment=TA_LEFT, spaceAfter=3),
+     # Reference spacing trimmed (3 -> 1pt) so the 37-entry list ends on page 20: the v2 text
+     # additions pushed two references onto a 21st page holding nothing else, and losing a
+     # reference or a result to avoid that would be the wrong trade.
+     "ref": ParagraphStyle("r", parent=base, fontSize=9, leading=11.5, leftIndent=14, firstLineIndent=-14, alignment=TA_LEFT, spaceAfter=1),
      "cell": ParagraphStyle("cl", parent=base, fontSize=8.5, leading=10.5, alignment=TA_LEFT, spaceAfter=0),
      "cellb": ParagraphStyle("cb", parent=base, fontName="TNR-B", fontSize=8.5, leading=10.5, alignment=TA_LEFT, spaceAfter=0),
      "left": ParagraphStyle("left", parent=base, alignment=TA_LEFT),
@@ -736,8 +739,10 @@ story += [P("Event-level deduplication and panel-aware analysis of indirect RAS-
             f"(LoF) from mutations, copy number and SVs with a relative-VAF descriptor, (iii) masks tests to patients whose panels cover "
             f"each gene, (iv) estimates associations with exact, stratified and covariate-adjusted models, (v) fits survival "
             f"models with delayed entry, and (vi) estimates power exactly and by simulation. We apply it to the MSK-IMPACT breast cohort "
-            f"({N_S:,} samples, {N_P:,} patients) to test whether NF1 loss, an indirect activator of wild-type RAS, defines a "
-            f"population for RAS(ON) inhibition. "
+            f"({N_S:,} samples, {N_P:,} patients), then to METABRIC, MSK-CHORD (whose dated therapy records allow a "
+            f"CDK4/6-inhibitor exposure comparison) and the Metastatic Breast Cancer Project, analysed separately and "
+            f"never pooled, to test whether NF1 loss, an indirect activator of wild-type RAS, defines a population for "
+            f"RAS(ON) inhibition. "
             f"<b>Results.</b> The baseline for comparison is an earlier exploratory screen of the same cohort (Section 2.1), which ranked "
             f"co-fusion gene pairs by Cramér's V in a {len(xsub)}-patient subset and curated eight headline 'Tier-1' pairs. "
             f"{len(pairs_only_single)} of {len(pairs_all)} within-sample co-fusion gene pairs ({frac_single:.0%}) "
@@ -753,9 +758,12 @@ story += [P("Event-level deduplication and panel-aware analysis of indirect RAS-
             f"{len(tier1)} headline co-occurrence signals as single rearrangements in this legacy-format cohort. The surviving biological hypothesis, that NF1-deficient breast cancers might respond to RAS(ON) "
             f"inhibition, is partly addressed by existing preclinical work: RAS(ON) inhibition combined with CDK4/6 "
             f"blockade reverses NF1-loss-driven resistance in engineered HR+ models [32]. What remains untested is the "
-            f"population this cohort actually contains, in which heterozygous truncations and SV-only calls outnumber "
-            f"confirmed biallelic loss, together with the Basal-like and HER2+ disease that orthogonal transcriptomic "
-            f"and CRISPR data implicate. Code and outputs are fully reproducible.", "abs")]
+            f"population this cohort actually contains: only {n_biallelic} of {len(L)} NF1-LoF patients carry direct panel evidence of biallelic loss, a limit of the assay — METABRIC's array puts "
+            f"{Z_FRAC:.0%} of its {Z_TRUNC} truncations alongside hemizygous loss of the second allele. Of the two layers "
+            f"implicating Basal-like and HER2+ disease only one is significant: the TCGA shift is Basal-like-confined "
+            f"(q = {o_basal.q_val_BH:.3f}), while the DepMap contrasts rest on {OD['n_nf1_deficient']} subtype-unresolved "
+            f"lines and fail correction (q \u2265 {o_dep_q:.2f}). "
+            f"Code and outputs are fully reproducible.", "abs")]
 
 # ---------------- 1. Introduction
 story += [P("1. Introduction", "h1"),
@@ -780,7 +788,8 @@ P("This study arose from an earlier, preliminary screening pass over the same br
   "delayed-entry adjustment is recommended for clinical-genomic cohorts [24]. Our contribution is a quantified, fully "
   "reproducible case study: we apply these corrections together to a widely used cohort distributed in the legacy "
   "one-gene-per-row fusion format, measure how much of an exploratory signal they remove, and re-test the "
-  "biological hypothesis that motivated it, including in two datasets outside MSK-IMPACT.")]
+  "biological hypothesis that motivated it in five cohorts outside it: TCGA BRCA and DepMap, plus METABRIC, MSK-CHORD "
+  "and the Metastatic Breast Cancer Project.")]
 
 figure(f"{FIG}/fig1_pipeline.png",
        "<b>Figure 1.</b> Analysis pipeline. Raw cBioPortal tables (left) are processed by three corrective steps (blue): "
@@ -1220,7 +1229,7 @@ table([["Claim", "Naive analysis", "After correction", "Correction applied"],
        ["ESR1 exclusivity", f"0 vs {E_esr:.1f} expected", f"TP53-stratified p = {p_esr_tp53:.3f}", "Stratification (robust)"],
        ["NF1 'loss'", f"{len(L)} patients", f"{n_biallelic} with biallelic evidence; {frac_sub:.0%} of truncations ρ < 0.5", "Clonality proxy"]],
       [1.45, 1.35, 2.2, 1.5],
-      "<b>Table 1.</b> Effect of each corrective step on the headline claims.")
+      "<b>Table 1.</b> Effect of each corrective step on the headline v1 claims.")
 
 story += [P("4.8 Orthogonal validation in TCGA BRCA and DepMap", "h2"),
 P(f"In the {OT['n_analysed']:,} RAS-wild-type TCGA BRCA tumours, the {OT['n_nf1_deficient']} called NF1-deficient had "
@@ -1271,8 +1280,8 @@ P("Three general lessons apply to co-occurrence analyses of any panel cohort. Fi
   "wild-type and bias associations towards the null. Third, panel version, sample type and mutation burden are entangled, so "
   "enrichment of an alteration in metastases should be tested with these terms in the model before it is read as therapy "
   "selection. None of these steps is new, and current cBioPortal formats already store one event per row [26]; the "
-  "lesson is that cohorts still distributed in the legacy fusion format need them applied explicitly. Each step is cheap, "
-  "and together they changed the conclusions of the original analysis."),
+  "lesson is that cohorts still distributed in the legacy fusion format need them applied explicitly. Each is cheap, "
+  "and together they changed the original conclusions."),
 P("The biological hypothesis survives in narrower form. Daraxonrasib might work in breast cancers that have lost NF1: it "
   "targets the same switch NF1 normally controls, and it inhibits that switch whether or not it is mutated. NF1-LoF is the most "
   "common alteration at the RAS node itself in this cohort, is invisible to RAS-mutation eligibility rules, and co-occurs with "
@@ -1294,7 +1303,9 @@ P(f"Part of that test has since been run, which narrows what this cohort can sti
   f"inhibitor itself; blockade of RAS or AKT, but not of MEK or ERK, reversed that resistance in both the lines and the "
   f"organoid. So the proposition that RAS(ON) inhibition is worth testing in NF1-deficient HR+ breast cancer is no "
   f"longer untested: it has preclinical support, in combination with CDK4/6 blockade rather than as monotherapy. What "
-  f"remains untested is most of what this cohort contains. Lloyd et al. used engineered knockouts and a defined "
+  f"remains untested is most of what this cohort contains: <i>unphased two-hit loss</i>, a truncating mutation plus "
+  f"hemizygous loss of the other allele, which is neither a CRISPR knockout (both alleles gone) nor hemizygous loss "
+  f"alone (one copy intact). Lloyd et al. used engineered knockouts and a defined "
   f"truncating mutation, whereas only {n_biallelic} of our {len(L)} NF1-LoF patients have direct evidence of biallelic "
   f"loss and a further {len(V - T - D)} rest on an SV call alone, whose functional consequence is undetermined; their cohort excluded "
   f"triple-negative and HER2+ disease, which is where the orthogonal layers and the subtype rates of Section 4.5 point; "
@@ -1415,7 +1426,7 @@ P(f"<b>Feasibility.</b> Whatever the biology, a trial has to enrol. The subgroup
   f"without binimetinib, was terminated for slow accrual [35]. An NF1-selected breast trial has therefore already failed to "
   f"fill once. This argues for the preclinical step before the clinical one — testing RAS(ON) inhibition with endocrine "
   f"therapy and CDK4/6 blockade in NF1-deficient models, comparing biallelic with heterozygous loss, since METABRIC "
-  f"indicates most clinical NF1 truncation carries a hemizygous second allele ({Z_FRAC:.0%} of {Z_TRUNC}) rather than "
+  f"indicates most clinical NF1 truncation carries hemizygous loss of the second allele ({Z_FRAC:.0%} of {Z_TRUNC}) rather than "
   f"the complete loss that engineered knockouts model — and, if a trial follows, for a "
   f"basket design across receptor subtypes or one nested in an existing platform rather than a standalone NF1-selected study."),
 P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, Table 2) qualify that hypothesis in two "
@@ -1444,7 +1455,8 @@ P("<b>Orthogonal support.</b> The two datasets outside MSK-IMPACT (Section 4.8, 
   f"agreement. What the orthogonal layers add is the step the panel data cannot reach, "
   f"that in Basal-like tumours the loss visibly raises pathway output. Whether HR+ tumours hold that output down through "
   f"other routes or simply hold too few NF1 events in the luminal strata to show a shift remains open; the PI3K/AKT "
-  f"explanation we once offered for this is withdrawn, having been measured and found flat as well. Neither layer is "
+  f"explanation we once offered for this is withdrawn, having been measured and found absent in LumA and null after "
+  f"correction. Neither layer is "
   f"large enough to settle the question alone.", "body"),
 P("<b>Limitations.</b> Panel sequencing cannot detect non-genetic NF1 inactivation, and in the panel cohorts zygosity "
   "is inferred from a purity-free descriptor; METABRIC's array platform resolves it directly (Section 4.3), which is why "
@@ -1594,7 +1606,7 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
          f"(adjusted HR {HR_adj:.2f}, 95% CI {HR_ci[0]:.2f}–{HR_ci[1]:.2f}, on {n_death_lof} deaths among "
          f"{n_lof_sv} carriers, so this is underpowered rather than reassuring). METABRIC and MSK-CHORD point the "
          f"same way slightly more strongly (adjusted HR {MB_SURV[('OS','adjusted')]['HR']:.2f} and "
-         f"{CH_SURV['adjusted (metastatic sample, TP53)']['HR']:.2f}), with every interval crossing 1; see §4.7."),
+         f"{CH_SURV['adjusted (metastatic sample, TP53)']['HR']:.2f}), every interval crossing 1; see §4.7, full preprint."),
        Q(f"Rates by receptor subtype were " + "; ".join(
             f"{s_} {pct(r.rate)}" for s_, r in sub_tab.iterrows()) +
          f". The highest rate is in HR−/HER2+ tumours, on only {int(sub_tab.loc['HR−/HER2+', 'n'])} patients, so it "
@@ -1620,8 +1632,8 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
          f"versus already-progressing disease, and expression-defined versus mutation-defined NF1 loss — so neither "
          f"this cohort nor any single experiment separates the explanations. Clinically, the relevant point is that "
          f"most NF1 loss in patients is not a knockout: in METABRIC, where the copy-number platform can see it, "
-         f"{Z_FRAC:.0%} of NF1 truncations sit alongside loss of the second copy, which is a different state from "
-         f"either model system."),
+         f"{Z_FRAC:.0%} of NF1 truncations sit alongside hemizygous loss of the second copy — unphased two-hit loss, "
+         f"unlike either model system."),
        Q(f"<b>What our treatment-annotated data add.</b> Where therapy dates can be ordered against each sample's "
          f"collection date, NF1 loss was present in {CDK_ALL['rate_exposed']:.1%} of samples taken after "
          f"CDK4/6-inhibitor exposure against {CDK_ALL['rate_naive']:.1%} of inhibitor-naive samples "
@@ -1630,7 +1642,7 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
          f"({CDK_HR['OR_exact']:.2f}, {CDK_HR['lo95']:.2f}–{CDK_HR['hi95']:.2f}). The direction agrees with Lloyd et "
          f"al., but the counts are small and the result does not clearly survive correction: q = {CDK_Q_HR:.3f} "
          f"correcting one row per stratum, {CDK_BH_SENS.get('q_all_rows', float('nan')):.3f} correcting every "
-         f"reported row, and above 0.05 either way (q = {CDK_Q_ADJ:.2f} and {CDK_Q_ADJ_ALL:.2f}) once the estimate "
+         f"reported row, and above 0.05 either way (q = {CDK_Q_ADJ:.3f} and {CDK_Q_ADJ_ALL:.3f}) once the estimate "
          f"allows for exposed samples being far more often metastatic. The data exclude an effect as large as that "
          f"for ESR1 mutation while remaining consistent with a modest one: suggestive, not established, and not on "
          f"its own evidence that NF1 loss causes resistance."),
@@ -1648,7 +1660,8 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
          f"of the {len(L)} carriers have direct evidence that both copies are lost, and {len(V - T - D)} rest on a "
          f"structural-variant call whose functional consequence is undetermined. That figure measures the assay, not "
          f"the disease — in METABRIC, where an array platform resolves copy number genome-wide, {Z_HEMI_TRUNC} of "
-         f"{Z_TRUNC} truncations ({Z_FRAC:.0%}) are accompanied by loss of the second copy. Whether that state behaves "
+         f"{Z_TRUNC} truncations ({Z_FRAC:.0%}) are accompanied by hemizygous loss of the second copy: unphased two-hit loss, "
+         f"not a knockout. Whether that state behaves "
          f"like the engineered knockouts used in the preclinical work is still unknown, and it is the question that "
          f"matters most for selecting patients. In the original cohort no treatment history is available, so endocrine "
          f"resistance is inferred there rather than observed; the treatment-annotated cohort records only therapy "
@@ -1656,10 +1669,10 @@ s2 += [Paragraph("NF1 loss in breast cancer and RAS(ON) inhibition", CS["title"]
        Q(f"<b>Bottom line.</b> NF1 loss defines a small, RAS-mutation-negative breast cancer population with a coherent "
          f"biological rationale for RAS(ON) inhibition and contested preclinical support in HR+ disease, in combination "
          f"rather than alone. It remains a hypothesis to test, not a treatment option, and the useful next step is "
-         f"preclinical: comparing complete with partial NF1 loss in models, matched to the state most patients "
-         f"actually carry — a truncation alongside loss of the second copy — rather than to a full knockout."),
+         f"preclinical: comparing complete, unphased two-hit, and hemizygous-only NF1 loss in models, matched to the "
+         f"state most NF1-truncated tumours actually carry rather than to a full knockout."),
        Q(f"<b>Full methods and results.</b> Event-level deduplication and panel-aware analysis of indirect RAS-pathway "
-         f"activation in targeted tumour sequencing. Code and data: "
+         f"activation in targeted tumour sequencing. Code and aggregate results (plus v1 cohort): "
          f"https://github.com/mentatpsi/RandomizedCancerGenomics. "
          f"{orthogonal.availability_text(compact=True)}", "cap")]
 
