@@ -1,0 +1,37 @@
+{
+  "expected_v1": {
+    "n_samples": 1918,
+    "n_patients": 1756,
+    "n_sv_records": 543,
+    "n_sv_events": 332,
+    "n_nf1_lof": 59,
+    "n_biallelic": 8,
+    "or_met_crude": 1.87,
+    "or_met_adj_panel_burden": 1.16,
+    "or_tp53_hrpos_adj": 2.45,
+    "esr1_observed_overlap": 0,
+    "esr1_expected_overlap": 4.87,
+    "or_nf1_ppm1d_covered": 0.78
+  },
+  "recomputed": {
+    "n_samples": 1918,
+    "n_patients": 1756,
+    "n_sv_records": 543,
+    "n_sv_events": 332,
+    "n_nf1_lof": 59,
+    "n_biallelic": 8,
+    "n_truncating_variants": null,
+    "or_met_crude": 1.87,
+    "or_met_adj_panel_burden": 1.16,
+    "or_tp53_hrpos_adj": 2.45,
+    "esr1_observed_overlap": 0,
+    "esr1_expected_overlap": 4.87,
+    "or_nf1_ppm1d_covered": 0.78,
+    "n_ras_hotspot": 15,
+    "cmh_ppm1d_or": 0.85,
+    "survival_n": 1747,
+    "survival_hr_adj": 1.05
+  },
+  "parity": true,
+  "mismatches": []
+}

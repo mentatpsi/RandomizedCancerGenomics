@@ -1,0 +1,96 @@
+{
+  "study": "brca_mbcproject_2022",
+  "terms": "research use only (verified from meta_study.txt)",
+  "independence": "no sequencing centre shared with breast_msk_2018",
+  "counts": {
+    "samples": 379,
+    "patients": 301
+  },
+  "platforms": {
+    "mutations": 379,
+    "cna": 379,
+    "both_all": 379,
+    "tissue": 275,
+    "blood": 104,
+    "both_tissue": 275
+  },
+  "cna_quality_rule": {
+    "R1_rate_exceeds_5x_orthogonal_range": true,
+    "R2_scales_with_fraction_genome_altered": true,
+    "spearman_rho_fga_vs_homdel": 0.34654,
+    "spearman_p": 3.909546990027129e-12,
+    "homdel_rate_by_fga_quartile": [
+      0.1053,
+      0.1684,
+      0.3085,
+      0.4947
+    ],
+    "applied": true,
+    "R2_is_NF1_specific": "see r2_specificity: NO - background genes show the same pattern",
+    "rule_actually_relied_on": "R1 (rate exceeds the orthogonal-platform range by >5x) together with the definitional mismatch against METABRIC/TCGA focal homozygous deletion. R2 is descriptive of the pipeline, not evidence about NF1 specifically.",
+    "cause": "UNVERIFIED",
+    "cause_note": "The call rate tracks genome-wide aneuploidy (FRACTION_GENOME_ALTERED) in both specimen types, and blood specimens sit at much higher FGA (median 0.619 vs 0.399), which is why they show the highest rate. Within blood the rate is NOT monotonic in tumour fraction, so low-purity ctDNA alone does not explain it. Distinguishing GISTIC threshold calibration from ctDNA segmentation behaviour would require the study's pipeline parameters, which are not published with the cBioPortal bundle: cause is UNVERIFIED."
+  },
+  "cna_quality": {
+    "blood": {
+      "n": 104,
+      "nf1_homdel_rate": 0.625,
+      "erbb2_amp_rate": 0.4615,
+      "median_fraction_genome_altered": 0.619,
+      "median_tumor_fraction": 0.1478
+    },
+    "tissue": {
+      "n": 275,
+      "nf1_homdel_rate": 0.1345,
+      "erbb2_amp_rate": 0.3636,
+      "median_fraction_genome_altered": 0.3991,
+      "median_tumor_fraction": null
+    }
+  },
+  "cna_quality_verdict": "GISTIC -2 calls in this study do not correspond to focal homozygous NF1 deletion as defined in METABRIC and TCGA: the rate exceeds those cohorts by more than five-fold and is highest in high-aneuploidy, low-tumour-fraction specimens. They are NOT simply noise -- calls in high-aneuploidy samples do depress NF1 mRNA, consistent with real but broad copy loss -- so they are held out of the NF1-LoF definition on definitional grounds and reported as their own stratum, not discarded as artefact.",
+  "lof_definition_deviation": "deep deletion EXCLUDED from NF1-LoF in this cohort only, because its GISTIC -2 calls fail the quality check above",
+  "strata": {
+    "WT": 129,
+    "shallow loss (-1) only": 95,
+    "truncation only": 3,
+    "truncation + (-1/-2)": 4,
+    "deep del (-2) only": 37,
+    "SV only": 3
+  },
+  "n_analysed": 271,
+  "n_lof": 10,
+  "rna": {
+    "samples_with_rna": 157,
+    "rna_and_genomic": 156
+  },
+  "signature_genes_used": {
+    "RAS_MAPK_10": 10,
+    "RAS_MAPK_9_noCCND1": 9,
+    "PI3K_AKT_MTOR": 105
+  },
+  "qc_lesson": "Pooling ctDNA with solid tissue and counting GISTIC -2 as NF1-LoF yields apparently strong associations with ERBB2 amplification and PPM1D gain. They do not behave the same way once specimens are split and the -2 calls are held out. ERBB2 reverses outright (2.45 -> 0.75, p = 1), consistent with the original signal having been driven by correlated copy-number calling in high-aneuploidy samples. PPM1D retains a similar point estimate (3.34 -> 2.96) but is NON-SIGNIFICANT AND UNDERPOWERED at n11 = 3, so it is neither confirmed nor refuted here -- it is simply uninformative, which is a different statement from the ERBB2 reversal.",
+  "r2_specificity": {
+    "nf1_rho": 0.34654,
+    "background_median_rho": 0.0449,
+    "background_min_rho": -0.24044,
+    "background_max_rho": 0.42925,
+    "n_background_genes": 8,
+    "nf1_exceeds_background": false,
+    "limitation": "background set is the small panel of cancer genes already cached for this study, not length-matched and not genome-wide; a proper control would use matched-length neutral loci, which would require a new download"
+  },
+  "homdel_mrna_check": {
+    "low-FGA": {
+      "n": 7,
+      "median": 97.0,
+      "p": 0.8904011977182711,
+      "formal": false
+    },
+    "high-FGA": {
+      "n": 10,
+      "median": 72.005,
+      "p": 0.009974339767096115,
+      "formal": true
+    }
+  },
+  "homdel_mrna_note": "Tissue-only comparison of NF1 mRNA in deep-deletion calls split by genome-wide aneuploidy. Group sizes are small; this is a direction check, not a formal test of the calls' validity."
+}

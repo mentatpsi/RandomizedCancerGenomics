@@ -1,0 +1,5 @@
+test,n,n11,OR,p,evidence
+NF1-LoF x TP53,271,2,0.536144578313253,0.7294710568888552,underpowered descriptive
+NF1-LoF x ESR1 missense,271,0,0.0,1.0,underpowered descriptive
+NF1-LoF x ERBB2 amplification,271,3,0.7488721804511278,1.0,underpowered descriptive
+NF1-LoF x PPM1D gain,271,3,2.961038961038961,0.1337652591118242,underpowered descriptive

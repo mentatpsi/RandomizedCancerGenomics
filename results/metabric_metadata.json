@@ -1,0 +1,85 @@
+{
+  "platforms": {
+    "n_samples": 2509,
+    "n_patients": 2509,
+    "panel": "METABRIC_173",
+    "n_panel_genes": 173,
+    "n_sequenced": 2433,
+    "n_cna": 2173,
+    "n_both": 2097,
+    "gene_on_panel": {
+      "NF1": true,
+      "TP53": true,
+      "ESR1": false,
+      "PPM1D": false,
+      "ERBB2": true,
+      "KRAS": true,
+      "NRAS": true,
+      "HRAS": true,
+      "BRAF": true,
+      "MAP2K1": false,
+      "PTPN11": false,
+      "RAF1": false
+    }
+  },
+  "zygosity": {
+    "n_analysed": 2084,
+    "n_trunc": 42,
+    "n_homdel": 9,
+    "n_lof": 51,
+    "n_hemi": 549,
+    "n_trunc_and_hemi": 32,
+    "trunc_hemi_OR": 9.43907156673114,
+    "trunc_hemi_p": 1.3048376350544357e-11,
+    "frac_cohort_hemi": 0.2634357005758157
+  },
+  "methylation": {
+    "n": 1030,
+    "spearman": -0.06765373300375896,
+    "pearson": -0.07819047317918731,
+    "top_decile_p": 0.009193361481091279
+  },
+  "ppm1d_17q_check_mh": {
+    "OR_pooled": 2.621803988733946,
+    "p": 0.008397273647723469
+  },
+  "ppm1d_17q_check": [
+    {
+      "stratum": "ERBB2-amplified",
+      "n": 328,
+      "n11": 3,
+      "OR": 2.389473684210526,
+      "p": 0.3685472573619994
+    },
+    {
+      "stratum": "ERBB2-non-amplified",
+      "n": 1756,
+      "n11": 7,
+      "OR": 2.70738773539353,
+      "p": 0.025462811938808526
+    },
+    {
+      "stratum": "IC1 (17q23 gain)",
+      "n": 132,
+      "n11": 5,
+      "OR": Infinity,
+      "p": 0.3210049495263302
+    },
+    {
+      "stratum": "IC5 (ERBB2-amp cluster)",
+      "n": 184,
+      "n11": 2,
+      "OR": 3.864864864864865,
+      "p": 0.1978346096789999
+    },
+    {
+      "stratum": "outside IC1 and IC5",
+      "n": 1768,
+      "n11": 3,
+      "OR": 1.6037000973709834,
+      "p": 0.44134373551594064
+    }
+  ],
+  "ppm1d_17q_note": "PPM1D (17q23) and ERBB2 (17q12) are on the same arm; this check asks whether the NF1-PPM1D gain association is specific or a by-product of broad 17q gain.",
+  "signature_note": "METABRIC mRNA is microarray intensity, Z-scored within cohort; TCGA used log2(RSEM+1) Z-scored within cohort. Scores are not numerically comparable across cohorts, only directionally."
+}

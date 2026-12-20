@@ -1,0 +1,18 @@
+{
+  "n_truncation_samples": 52,
+  "nf1_segment_span_mb_median": 47.59,
+  "n_focal_lt_10mb": 2,
+  "n_broad_gt_50mb": 24,
+  "median_nf1_logR": -0.2294,
+  "median_chr17_logR": -0.1163,
+  "median_genome_logR": -0.0064,
+  "median_nf1_minus_chr17": -0.0835,
+  "median_nf1_minus_genome": -0.2094,
+  "wilcoxon_p_vs_chr17": 2.2274716999650645e-05,
+  "wilcoxon_p_vs_genome": 6.649187161202391e-08,
+  "n_control_samples": 582,
+  "control_median_nf1_logR": -0.0582,
+  "control_frac_negative_nf1_logR": 0.6443,
+  "truncated_frac_negative_nf1_logR": 0.8654,
+  "mannwhitney_p_trunc_vs_control": 8.269107671424087e-08
+}

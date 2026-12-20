@@ -1,0 +1,7 @@
+stratum,n,pct
+WT,129,47.6
+shallow loss (-1) only,95,35.06
+truncation only,3,1.11
+truncation + (-1/-2),4,1.48
+deep del (-2) only,37,13.65
+SV only,3,1.11
